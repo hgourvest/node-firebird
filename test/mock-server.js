@@ -59,6 +59,7 @@ const {XdrWriter, XdrReader, BlrWriter} = require('../lib/wire/serialize');
 const srp      = require('../lib/srp');
 const Firebird = require('../lib');
 const Socket   = require('../lib/wire/socket');
+const { GDSCode } = require('../lib/gdscodes');
 
 // ---------------------------------------------------------------------------
 // Wire-protocol response builders
@@ -92,6 +93,26 @@ function buildOpResponse(handle) {
     w.addInt(handle);
     w.addInt(0); w.addInt(0);       // oid (quad: high + low)
     w.addInt(0);                    // data array length = 0
+    w.addInt(Const.isc_arg_end);    // status vector terminator
+    return w.getData();
+}
+
+/**
+ * Build an op_response frame (opcode 9) carrying an error status vector:
+ * one gdscode followed by its string arguments.
+ */
+function buildOpResponseError(gdscode, ...args) {
+    const w = new XdrWriter(128);
+    w.addInt(Const.op_response);
+    w.addInt(0);                    // handle
+    w.addInt(0); w.addInt(0);       // oid (quad: high + low)
+    w.addInt(0);                    // data array length = 0
+    w.addInt(Const.isc_arg_gds);
+    w.addInt(gdscode);
+    for (const arg of args) {
+        w.addInt(Const.isc_arg_string);
+        w.addString(arg, 'utf8');
+    }
     w.addInt(Const.isc_arg_end);    // status vector terminator
     return w.getData();
 }
@@ -742,6 +763,65 @@ describe('Firebird Wire Protocol – offline mock-server tests', function () {
             await stopMockServer(server);
         }
     });
+
+    // -----------------------------------------------------------------------
+    // 6. A refused attach/create closes the client socket and does not
+    //    reconnect (#448)
+    // -----------------------------------------------------------------------
+
+    const refusals = [
+        { name: 'attach() when op_attach is refused', entry: 'attach', refuse: [Const.op_attach] },
+        { name: 'attach() when op_connect is refused', entry: 'attach', refuse: [Const.op_connect] },
+        { name: 'create() when op_create is refused', entry: 'create', refuse: [Const.op_create] },
+        { name: 'attachOrCreate() when op_attach and op_create are refused', entry: 'attachOrCreate', refuse: [Const.op_attach, Const.op_create] },
+    ];
+
+    for (const { name, entry, refuse } of refusals) {
+        it(`should close the socket after a refused ${name}`, async function () {
+            const serverSockets = [];
+            const { server, port } = await startMockServer(socket => {
+                serverSockets.push(socket);
+                makeDispatcher(socket, (s, opcode) => {
+                    if (refuse.includes(opcode)) {
+                        s.write(buildOpResponseError(GDSCode.IO_ERROR, 'CreateFile (open)', '/mock/missing.fdb'));
+                    } else if (opcode === Const.op_connect) {
+                        s.write(buildOpAcceptData('Legacy_Auth'));
+                    }
+                });
+            });
+
+            try {
+                const err = await new Promise(resolve => {
+                    Firebird[entry]({
+                        host:     '127.0.0.1',
+                        port,
+                        database: '/mock/missing.fdb',
+                        user:     'SYSDBA',
+                        password: 'masterkey',
+                        retryConnectionInterval: 50,
+                    }, e => resolve(e));
+                });
+                assert.ok(err, 'the refusal should reach the callback');
+                assert.strictEqual(err.gdscode, GDSCode.IO_ERROR);
+
+                // The server keeps its end open after a refusal, so only the
+                // client closing its socket ends this connection.
+                const closed = serverSockets[0].closed || await new Promise(resolve => {
+                    const timer = setTimeout(() => resolve(false), 1000);
+                    serverSockets[0].once('close', () => { clearTimeout(timer); resolve(true); });
+                });
+                assert.ok(closed, 'the client should close its socket after the refusal');
+
+                // Well past retryConnectionInterval: no automatic reconnect
+                await new Promise(resolve => setTimeout(resolve, 200));
+                assert.strictEqual(serverSockets.length, 1, 'the client should not reconnect after the refusal');
+            } finally {
+                // server.close() waits for open connections, e.g. after a failure
+                serverSockets.forEach(s => s.destroy());
+                await stopMockServer(server);
+            }
+        });
+    }
 
 });
 
