@@ -434,4 +434,110 @@ describe('Test Firebird 3.0, 4.0, 5.0, and 6.0 protocol support', function () {
             assert.deepStrictEqual(mapParams(params5, mockInput), [params5]);
         });
     });
+
+    describe('Status vector charset decoding (#447)', function () {
+        it('should decode op_response status strings in the connection charset (ISO8859_1, WIN1252, WIN1251, UTF8)', function () {
+            const { XdrWriter, XdrReader } = require('../lib/wire/serialize');
+            const { encodeConnectionText } = require('../lib/wire/xsqlvar');
+            const Connection = require('../lib/wire/connection');
+            const { GDSCode } = require('../lib/gdscodes');
+
+            const cases = [
+                { encoding: 'ISO8859_1', text: 'El código no puede estar vacío (ñ, º)' },
+                { encoding: 'WIN1252', text: '€ “Windows” — Œuvre ™' },
+                { encoding: 'WIN1251', text: 'Ошибка: поле не может быть пустым' },
+                { encoding: 'UTF8', text: 'ütf-8 ção 日本語' },
+            ];
+
+            for (const { encoding, text } of cases) {
+                const options = { encoding };
+                const encoded = encodeConnectionText(options, text);
+
+                const writer = new XdrWriter(128);
+                writer.addInt(Const.op_response);
+                writer.addInt(0); // handle
+                writer.addQuad({ high: 0, low: 0 }); // oid
+                writer.addInt(0); // data array len = 0
+                writer.addInt(Const.isc_arg_gds);
+                writer.addInt(GDSCode.RANDOM);
+                writer.addInt(Const.isc_arg_string);
+                writer.addStringBuffer(encoded);
+                writer.addInt(Const.isc_arg_end);
+
+                const reader = new XdrReader(writer.getData());
+                let decoded;
+                Connection.decodeResponse(reader, {}, { options }, false, function (err, res) {
+                    assert.ifError(err);
+                    decoded = res;
+                });
+
+                assert.ok(decoded && decoded.status, `status vector should be decoded for ${encoding}`);
+                assert.deepStrictEqual(decoded.status[0].params, [text], `status param mismatch for ${encoding}`);
+            }
+        });
+
+        it('should decode op_batch_cs record status vectors in the connection charset (#447)', function () {
+            const { XdrWriter, XdrReader } = require('../lib/wire/serialize');
+            const { encodeConnectionText } = require('../lib/wire/xsqlvar');
+            const Connection = require('../lib/wire/connection');
+            const { GDSCode } = require('../lib/gdscodes');
+
+            const options = { encoding: 'ISO8859_1' };
+            const text = 'Artículo 1: El código no puede estar vacío (ñ, º)';
+            const encoded = encodeConnectionText(options, text);
+
+            const writer = new XdrWriter(128);
+            writer.addInt(Const.op_batch_cs);
+            writer.addInt(7); // statementHandle
+            writer.addInt(1); // recordCount
+            writer.addInt(0); // updatesCount
+            writer.addInt(1); // vectorsCount
+            writer.addInt(0); // simpleErrorsCount
+            writer.addInt(0); // recordNumber
+            writer.addInt(Const.isc_arg_gds);
+            writer.addInt(GDSCode.RANDOM);
+            writer.addInt(Const.isc_arg_string);
+            writer.addStringBuffer(encoded);
+            writer.addInt(Const.isc_arg_end);
+
+            const reader = new XdrReader(writer.getData());
+            let decoded;
+            Connection.decodeResponse(reader, {}, { options }, false, function (err, res) {
+                assert.ifError(err);
+                decoded = res;
+            });
+
+            assert.ok(decoded && decoded.batchCompletion);
+            assert.strictEqual(decoded.batchCompletion.detailedErrors.length, 1);
+            assert.strictEqual(decoded.batchCompletion.detailedErrors[0].error.message, text);
+            assert.deepStrictEqual(decoded.batchCompletion.detailedErrors[0].error.gdsparams, [text]);
+        });
+
+        it('should keep UTF-8 status decoding on ServiceManager connections regardless of options.encoding', function () {
+            const { XdrWriter, XdrReader } = require('../lib/wire/serialize');
+            const Connection = require('../lib/wire/connection');
+            const { GDSCode } = require('../lib/gdscodes');
+
+            const utf8Text = 'Service error: ütf-8 ção';
+            const writer = new XdrWriter(128);
+            writer.addInt(Const.op_response);
+            writer.addInt(0);
+            writer.addQuad({ high: 0, low: 0 });
+            writer.addInt(0);
+            writer.addInt(Const.isc_arg_gds);
+            writer.addInt(GDSCode.RANDOM);
+            writer.addInt(Const.isc_arg_string);
+            writer.addString(utf8Text, 'utf8');
+            writer.addInt(Const.isc_arg_end);
+
+            const reader = new XdrReader(writer.getData());
+            let decoded;
+            Connection.decodeResponse(reader, {}, { options: { encoding: 'ISO8859_1', manager: true } }, false, function (err, res) {
+                assert.ifError(err);
+                decoded = res;
+            });
+
+            assert.deepStrictEqual(decoded.status[0].params, [utf8Text]);
+        });
+    });
 });

@@ -2928,6 +2928,11 @@ function decodeResponse(
         }
 
         var item: Xsql.SQLVarBase, op: number, response: WireResponse;
+        // Service-manager attachments hardcode isc_dpb_lc_ctype = UTF8, so only
+        // database connections decode status-vector strings in options.encoding.
+        const textOptions = cnx && cnx.options && !cnx.svc && !cnx.options.manager
+            ? cnx.options
+            : undefined;
 
         switch (r) {
             case Const.op_reject: {
@@ -2951,7 +2956,7 @@ function decodeResponse(
                             callback.lazy_count--;
                             if (callback.lazy_count > 0) {
                                 r = data.readInt(); // Read new op
-                                parseOpResponse(data, response, loop);
+                                parseOpResponse(data, response, loop, textOptions);
                             } else {
                                 cb(null, response);
                             }
@@ -2961,7 +2966,7 @@ function decodeResponse(
                     }
                 };
                 // Parse normal and lazy response
-                return parseOpResponse(data, response, loop);
+                return parseOpResponse(data, response, loop, textOptions);
             case Const.op_batch_cs: {
                 // Batch completion state (response to op_batch_exec):
                 // statement, reccount, updates count, vectors count, errors
@@ -2981,7 +2986,7 @@ function decodeResponse(
                 var detailedErrors: Array<{ recordNumber: number; error: Error }> = [];
                 for (var bi = 0; bi < vectorsCount; bi++) {
                     var recordNumber = data.readInt();
-                    var vector = readStatusVector(data);
+                    var vector = readStatusVector(data, textOptions);
                     var recordError: FbError = new Error(lookupMessages(vector.status) || 'Batch record failed');
                     if (vector.status.length) {
                         recordError.gdscode = vector.status[0].gdscode;
@@ -3037,7 +3042,7 @@ function decodeResponse(
                     op = data.readInt(); // ??
                     data.fop = false;
                     if (op === Const.op_response) {
-                        return parseOpResponse(data, {}, cb);
+                        return parseOpResponse(data, {}, cb, textOptions);
                     }
                 }
 
@@ -3144,7 +3149,7 @@ function decodeResponse(
                             delete data.fcount;
                             op = data.readInt(); // ??
                             if (op === Const.op_response) {
-                                return parseOpResponse(data, {}, cb);
+                                return parseOpResponse(data, {}, cb, textOptions);
                             }
                             data.fstatus = data.readInt();
                             data.fcount = data.readInt();
@@ -3153,7 +3158,7 @@ function decodeResponse(
                             if (r === Const.op_sql_response) {
                                 op = data.readInt();
                                 if (op === Const.op_response) {
-                                    parseOpResponse(data, {});
+                                    parseOpResponse(data, {}, undefined, textOptions);
                                 }
                             }
                         }
@@ -3175,7 +3180,7 @@ function decodeResponse(
                     op = data.readInt();
                     if (op === Const.op_response) {
                         response = {};
-                        parseOpResponse(data, response);
+                        parseOpResponse(data, response, undefined, textOptions);
                         if (response.status) {
                             return cb(null, response);
                         }
@@ -3581,7 +3586,7 @@ function decodeResponse(
                             console.log('[fb-debug] op_response_piggyback consumed (unsolicited Firebird 5 cleanup)');
                         }
                     }
-                });
+                }, textOptions);
                 return cb(null, { _isOpEvent: true });
             default:
                 if (process.env.FIREBIRD_DEBUG) {
@@ -3602,11 +3607,26 @@ function decodeResponse(
     }
 }
 
+const EMPTY_STATUS_BUFFER = Buffer.alloc(0);
+
+/**
+ * Decode an XDR string item from a Firebird status vector using the
+ * connection's negotiated character set (issue #447). Firebird sends
+ * status-vector strings (user-defined exceptions, dynamic exception text,
+ * identifier parameters, interpreted messages) in `isc_dpb_lc_ctype`.
+ */
+function readStatusString(data: XdrReader, options?: Xsql.TextEncodingOptions | null): string {
+    const state = Xsql.resolveTextState(options);
+    return state.codec
+        ? state.codec.decode(data.readArray() || EMPTY_STATUS_BUFFER)
+        : data.readString(state.enc);
+}
+
 /**
  * Read one XDR status vector (as in op_response / op_batch_cs error
  * vectors): a stream of isc_arg_* items terminated by isc_arg_end.
  */
-function readStatusVector(data: XdrReader): { status: FbStatusItem[]; warnings?: FbStatusItem[]; sqlcode?: number } {
+function readStatusVector(data: XdrReader, options?: Xsql.TextEncodingOptions | null): { status: FbStatusItem[]; warnings?: FbStatusItem[]; sqlcode?: number } {
     var result: { status: FbStatusItem[]; warnings?: FbStatusItem[]; sqlcode?: number } = { status: [] };
     var item: FbStatusItem = { gdscode: 0 };
 
@@ -3627,7 +3647,7 @@ function readStatusVector(data: XdrReader): { status: FbStatusItem[]; warnings?:
             case Const.isc_arg_string:
             case Const.isc_arg_interpreted:
             case Const.isc_arg_sql_state:
-                var str = data.readString(Const.DEFAULT_ENCODING);
+                var str = readStatusString(data, options);
                 (item.params = item.params || []).push(str);
                 break;
             case Const.isc_arg_number:
@@ -3654,7 +3674,7 @@ function readStatusVector(data: XdrReader): { status: FbStatusItem[]; warnings?:
     }
 }
 
-function parseOpResponse(data: XdrReader, response: WireResponse, cb?: (err?: Error | null, response?: WireResponse) => void) {
+function parseOpResponse(data: XdrReader, response: WireResponse, cb?: (err?: Error | null, response?: WireResponse) => void, options?: Xsql.TextEncodingOptions | null) {
     var handle = data.readInt();
 
     if (!response.handle) {
@@ -3696,11 +3716,11 @@ function parseOpResponse(data: XdrReader, response: WireResponse, cb?: (err?: Er
             case Const.isc_arg_string:
             case Const.isc_arg_interpreted:
             case Const.isc_arg_sql_state:
+                var str = readStatusString(data, options);
                 if (item.params) {
-                    var str = data.readString(Const.DEFAULT_ENCODING);
                     item.params.push(str);
                 } else {
-                    item.params = [data.readString(Const.DEFAULT_ENCODING)];
+                    item.params = [str];
                 }
 
                 break;
