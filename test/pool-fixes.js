@@ -193,4 +193,53 @@ describe('Pool Fixes', function () {
             });
         });
     });
+
+    it('calls back from db.detach() and pool.destroy() after the server ends the attachment (#452)', async function () {
+        const dbOpts = Config.extends(config, {
+            database: config.database.replace(/\.fdb$/, '-issue452.fdb'),
+            retryConnectionInterval: 50,
+        });
+        const admin = await Firebird.attachOrCreateAsync(dbOpts);
+        try {
+            async function killAttachment(targetDb) {
+                const rows = await targetDb.queryAsync('SELECT CURRENT_CONNECTION AS ID FROM RDB$DATABASE');
+                const id = rows[0].id;
+                await admin.queryAsync('DELETE FROM MON$ATTACHMENTS WHERE MON$ATTACHMENT_ID = ?', [id]);
+                await assert.rejects(() => targetDb.queryAsync('SELECT 1 FROM RDB$DATABASE'));
+            }
+
+            // 1. Standalone db.detach(callback) right after server ended attachment
+            // (before TCP close has even been processed on the next tick)
+            const plain = await Firebird.attachAsync(dbOpts);
+            let plainReconnected = false;
+            plain.on('reconnect', () => { plainReconnected = true; });
+            await killAttachment(plain);
+
+            const detachErr = await new Promise((resolve) => {
+                plain.detach((err) => resolve(err || null));
+            });
+            // Either an error or clean completion is acceptable; what matters
+            // is settling promptly and never starting a background reconnect.
+            assert.ok(detachErr === null || detachErr instanceof Error);
+
+            // 2. Pooled connection returned to the pool after server ended it,
+            // plus a second healthy idle connection in the same pool.
+            const pool = Firebird.pool(2, dbOpts);
+            const pooledDead = await pool.getAsync();
+            const pooledHealthy = await pool.getAsync();
+            await killAttachment(pooledDead);
+            pooledDead.detach(); // back to pool
+            pooledHealthy.detach(); // back to pool
+
+            await pool.destroyAsync();
+            assert.strictEqual(pool.totalCount, 0);
+            assert.strictEqual(pool.idleCount, 0);
+
+            // Wait past retryConnectionInterval to confirm detached plain db never reconnected
+            await new Promise((r) => setTimeout(r, 120));
+            assert.strictEqual(plainReconnected, false);
+        } finally {
+            await admin.dropAsync();
+        }
+    });
 });

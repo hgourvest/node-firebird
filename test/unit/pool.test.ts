@@ -169,4 +169,48 @@ describe('Pool', () => {
         // slot must be freed for subsequent behaviour
         expect(pool._creating).toBe(0);
     });
+
+    it('settles destroy() cleanly once when idle connections died or closed mid-detach (#452)', async () => {
+        const { attach } = makeFakeAttach();
+        const pool = new Pool(attach, 3, {});
+        const db1 = await poolGet(pool);
+        const db2 = await poolGet(pool);
+        const db3 = await poolGet(pool);
+
+        db1.detach();
+        db2.detach();
+        db3.detach();
+        await new Promise(setImmediate);
+
+        // db1 already closed before destroy()
+        db1.connection._isClosed = true;
+
+        // db2 closes mid-detach with an error (as when server drops socket before answering op_detach)
+        db2.detach = (cb) => {
+            db2.connection._isClosed = true;
+            setImmediate(() => {
+                if (cb) cb(new Error('Connection to Firebird server was lost.'));
+            });
+        };
+
+        const poolErrors: Error[] = [];
+        pool.on('error', (err) => poolErrors.push(err));
+
+        let callbacks = 0;
+        await new Promise<void>((resolve, reject) => {
+            pool.destroy((err) => {
+                callbacks++;
+                if (err) reject(err);
+                else resolve();
+            });
+        });
+
+        // Wait an extra tick to ensure callback is never invoked a second time
+        await new Promise(setImmediate);
+        expect(callbacks).toBe(1);
+        expect(pool.totalCount).toBe(0);
+        expect(pool.idleCount).toBe(0);
+        expect(poolErrors).toHaveLength(1);
+        expect(poolErrors[0].message).toBe('Connection to Firebird server was lost.');
+    });
 });

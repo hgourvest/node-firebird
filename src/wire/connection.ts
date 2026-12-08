@@ -414,7 +414,7 @@ class Connection {
 
         self._socket.on('close', function() {
 
-            if (!self._isOpened || self._isDetach) {
+            if (!self._isOpened) {
                 return;
             }
 
@@ -423,6 +423,14 @@ class Connection {
 
             var lostError = self.error || new Error('Connection to Firebird server was lost.');
 
+            if (self._detachTimeout) {
+                clearTimeout(self._detachTimeout);
+                self._detachTimeout = undefined;
+            }
+            var autoDetachCb = self._detachAuto ? self._detachCallback : undefined;
+            self._detachAuto = false;
+            self._detachCallback = undefined;
+
             if (!self.db) {
                 self._rejectPending(lostError);
                 invokeConnectCallback(self.error);
@@ -430,11 +438,14 @@ class Connection {
             }
 
             self._rejectPending(lostError);
+            if (autoDetachCb) {
+                autoDetachCb(lostError);
+            }
 
-            // If a pending initial attach/create callback marked the
-            // connection detached on error (#448), or if this is a pooled
-            // connection (where the pool owns recovery), do not start the
-            // automatic background reconnect.
+            // If detach was requested (#452), if a pending initial
+            // attach/create callback marked the connection detached on error
+            // (#448), or if this is a pooled connection (where the pool owns
+            // recovery), do not start the automatic background reconnect.
             if (self._isDetach || (self.options && self.options.isPool)) {
                 return;
             }
@@ -1073,11 +1084,14 @@ class Connection {
 
         var self = this;
 
-        if (self._isClosed)
-            return this.throwClosed(callback);
-    
         self._isUsed = false;
         self._isDetach = true;
+        clearTimeout(self._retry_connection_id);
+
+        if (self._isClosed) {
+            delete(self.dbhandle);
+            return this.throwClosed(callback);
+        }
     
         var msg = self._msg;
     
@@ -2775,13 +2789,14 @@ class Connection {
     svcdetach(callback: Callback<WireResponse> | undefined, _force?: boolean) {
         var self = this;
 
+        self._isUsed = false;
+        self._isDetach = true;
+
         if (self._isClosed) {
+            delete (self.svchandle);
             doError(new Error('Connection is closed.'), callback);
             return;
         }
-    
-        self._isUsed = false;
-        self._isDetach = true;
     
         var msg = self._msg;
     

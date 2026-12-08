@@ -385,22 +385,30 @@ class Pool extends Events.EventEmitter {
         });
 
         var connectionCount = this.internaldb.length;
+        var settled = false;
+        var firstErr: any;
 
-        if (connectionCount === 0 && callback) {
-            callback();
+        function finish(err?: any) {
+            if (settled) return;
+            settled = true;
+            if (callback) {
+                callback(err);
+            }
+        }
+
+        if (connectionCount === 0) {
+            finish();
+            return;
         }
 
         function detachCallback(err?: any) {
-            if (err) {
-                if (callback) {
-                    callback(err);
-                }
-                return;
+            if (err && !firstErr) {
+                firstErr = err;
             }
 
             connectionCount--;
-            if (connectionCount === 0 && callback) {
-                callback();
+            if (connectionCount === 0) {
+                finish(firstErr);
             }
         }
 
@@ -413,11 +421,21 @@ class Pool extends Events.EventEmitter {
             var _db_in_pool = self.pooldb.indexOf(db);
             if (_db_in_pool !== -1) {
                 db.connection._pooled = false;
+                if (self._isDead(db)) {
+                    self._forget(db);
+                    detachCallback();
+                    return;
+                }
                 // Keep the connection marked idle until physical detach emits
                 // its detach event. The listener above will then ignore that
                 // event instead of counting it as an active release.
                 db.detach(function(err?: any) {
                     self._forget(db);
+                    if (err && self._isDead(db)) {
+                        self._emitError(err, db);
+                        detachCallback();
+                        return;
+                    }
                     detachCallback(err);
                 });
             } else {

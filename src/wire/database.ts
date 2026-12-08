@@ -176,7 +176,7 @@ class Database extends Events.EventEmitter {
     detach(callback?: Callback, force?: boolean): this {
         var self = this;
 
-        if (!force && self.connection._pending.length > 0) {
+        if (!force && !self.connection._isClosed && self.connection._pending.length > 0) {
             self.connection._detachAuto = true;
             self.connection._detachCallback = callback;
             return self;
