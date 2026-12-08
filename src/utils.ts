@@ -60,9 +60,11 @@ export const parseDate = (str: string): Date => {
 
     index = (time[2] || '').indexOf('.');
 
-    // milliseconds
+    // milliseconds (right-pad / truncate fractional seconds to 3 digits so
+    // '.5' -> 500ms and '.7894' -> 789ms instead of 5ms / 7894ms)
     if (index !== -1) {
-        time[3] = time[2].substring(index + 1);
+        const frac = time[2].substring(index + 1).replace(/\D.*$/, '');
+        time[3] = frac ? frac.padEnd(3, '0').slice(0, 3) : '0';
         time[2] = time[2].substring(0, index);
     } else {
         time[3] = '0';
@@ -109,7 +111,7 @@ export const parseDate = (str: string): Date => {
         }
     }
 
-    return new Date(parsed[0], parsed[1] - 1, parsed[2], parsed[3], parsed[4], parsed[5]);
+    return new Date(parsed[0], parsed[1] - 1, parsed[2], parsed[3], parsed[4], parsed[5], parsed[6]);
 }
 
 /**

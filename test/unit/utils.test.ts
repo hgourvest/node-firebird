@@ -88,6 +88,11 @@ describe('utils.parseDate', () => {
     it('parses fractional seconds', () => {
         const d = parseDate('2024-01-15 10:30:45.5');
         expect(d.getSeconds()).toBe(45);
+        expect(d.getMilliseconds()).toBe(500);
+
+        const d4 = parseDate('2024-01-15 10:30:45.7894');
+        expect(d4.getSeconds()).toBe(45);
+        expect(d4.getMilliseconds()).toBe(789);
     });
 });
 

@@ -25,7 +25,14 @@ const NUMBER_KEYS = new Set([
     'fetchSize', 'socketTimeout', 'pingIntervalMillis', 'pingTimeoutMillis',
 ]);
 
+const DATE_STRING_TYPES = new Set(['DATE', 'TIME', 'TIMESTAMP']);
+
 function coerce(key: string, value: string): any {
+    if (key === 'dateStrings') {
+        if (/^(1|true|yes|on)$/i.test(value)) return true;
+        if (/^(0|false|no|off)$/i.test(value)) return false;
+        return value.split(',').map(function(s) { return s.trim().toUpperCase(); }).filter(Boolean);
+    }
     if (BOOLEAN_KEYS.has(key)) {
         return /^(1|true|yes|on)$/i.test(value);
     }
@@ -242,6 +249,13 @@ export function normalizeOptions<T>(options: T | string): T {
         numericMode !== 'safe' && numericMode !== 'string') {
         throw new Error('Invalid numericMode option: ' + numericMode +
             ' (expected "lossy", "safe", or "string")');
+    }
+    const dateStrings = normalized && normalized.dateStrings;
+    if (dateStrings !== undefined && typeof dateStrings !== 'boolean') {
+        if (!Array.isArray(dateStrings) || dateStrings.some((t: any) => typeof t !== 'string' || !DATE_STRING_TYPES.has(t.toUpperCase()))) {
+            throw new Error('Invalid dateStrings option: ' + JSON.stringify(dateStrings) +
+                ' (expected boolean or array of "DATE", "TIME", "TIMESTAMP")');
+        }
     }
     return normalized;
 }

@@ -2287,10 +2287,8 @@ class Connection {
                         case Const.SQL_TIMESTAMP:
                         case Const.SQL_TYPE_DATE:
                         case Const.SQL_TYPE_TIME:
-                            if (value instanceof Date)
+                            if (value instanceof Date || typeof(value) === 'string')
                                 ret[i] = new Xsql.SQLParamDate(value);
-                            else if (typeof(value) === 'string')
-                                ret[i] = new Xsql.SQLParamDate(parseDate(value));
                             else
                                 ret[i] = new Xsql.SQLParamDate(new Date(value as number));
 
@@ -3243,6 +3241,9 @@ function decodeResponse(
 
                 const arrBlob: PendingTextBlobResolver[] = [];
                 const lowerV13 = statement.connection.accept.protocolVersion <  Const.PROTOCOL_VERSION13;
+                const decodeOptions = custom.dateStrings !== undefined
+                    ? Object.assign({}, cnx.options, { dateStrings: custom.dateStrings })
+                    : cnx.options;
 
                 // op_sql_response (op_execute2) is always followed by an
                 // op_response carrying the execute status vector. The row loop
@@ -3277,7 +3278,7 @@ function decodeResponse(
                             _xdrpos = data.pos;
                             const key = custom.asObject ? data.fcols![data.fcolumn!] : data.fcolumn;
                             const row = data.frows.length;
-                            let value: unknown = item.decode(data, lowerV13, cnx.options);
+                            let value: unknown = item.decode(data, lowerV13, decodeOptions);
                             // text blobs resolved by blobAsText run through the
                             // typeCast hook once the text arrives (see fetchAll),
                             // not here where the value is still a pending fetch
@@ -4244,10 +4245,11 @@ function buildBatchEncoders(input: Xsql.SQLVarBase[], options: InternalOptions) 
         }
         return b;
     };
-    var toDate = function(v: unknown): Date {
-        if (v instanceof Date) return v;
-        if (typeof v === 'string') return parseDate(v);
-        return new Date(v as number);
+    var toDateParts = function(v: unknown): { date: number; time: number } {
+        if (v instanceof Date || typeof v === 'string' || typeof v === 'number') {
+            return Xsql.parseDateTimeParts(v);
+        }
+        return Xsql.parseDateTimeParts(String(v));
     };
     var toUtcTzDate = function(v: unknown): Date {
         if (v instanceof Date) return v;
@@ -4363,7 +4365,7 @@ function buildBatchEncoders(input: Xsql.SQLVarBase[], options: InternalOptions) 
 
             case Const.SQL_TIMESTAMP:
                 encoders.push(function(msg: XdrWriter, v: unknown) {
-                    var parts = Xsql.encodeDateTimeParts(toDate(v));
+                    var parts = toDateParts(v);
                     msg.addInt(parts.date);
                     msg.addUInt(parts.time);
                 });
@@ -4372,14 +4374,14 @@ function buildBatchEncoders(input: Xsql.SQLVarBase[], options: InternalOptions) 
 
             case Const.SQL_TYPE_DATE:
                 encoders.push(function(msg: XdrWriter, v: unknown) {
-                    msg.addInt(Xsql.encodeDateTimeParts(toDate(v)).date);
+                    msg.addInt(toDateParts(v).date);
                 });
                 align(4); offset += 4;
                 break;
 
             case Const.SQL_TYPE_TIME:
                 encoders.push(function(msg: XdrWriter, v: unknown) {
-                    msg.addUInt(Xsql.encodeDateTimeParts(toDate(v)).time);
+                    msg.addUInt(toDateParts(v).time);
                 });
                 align(4); offset += 4;
                 break;

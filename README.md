@@ -222,6 +222,7 @@ options.namedPlaceholders = false; // set to true to allow :name placeholders in
 options.nestTables = false; // true nests object rows by source table (row[table][column]); a string separator flattens to 'table<sep>column' keys — see Nested result tables (nestTables). Overridable per query
 options.transformKeys = undefined; // 'camel' (FIRST_NAME → firstName) or a (key) => key mapper for object-row keys — see Transforming row keys (transformKeys). Overridable per query
 options.numericMode = Firebird.NUMERIC_MODE_LOSSY; // INT64/INT128 result policy: LOSSY (default), SAFE, or STRING
+options.dateStrings = false; // true (or ['DATE', 'TIME', 'TIMESTAMP']) returns zone-less temporal columns as exact stored strings with 4 fractional digits instead of JS Date; overridable per query
 options.typeCast = undefined; // optional; custom type parser called for every result column value (see Custom type parsers)
 options.statementCacheSize = 0; // optional; per-connection LRU cache of prepared statements, 0 = disabled (see Prepared-statement cache)
 ```
@@ -832,6 +833,33 @@ every mode. The option does not change `FLOAT`, `DOUBLE`, `DECFLOAT`, or input
 parameter encoding. A `SAFE` result returned as a number still has the normal
 IEEE-754 behavior of JavaScript fractional numbers; use `STRING` when the
 decimal representation itself must remain exact.
+
+### Exact DATE, TIME and TIMESTAMP strings (dateStrings)
+
+By default, zone-less `DATE`, `TIME`, and `TIMESTAMP` columns decode to local
+JavaScript `Date` objects. Because a JavaScript `Date` is an epoch-millisecond
+instant projected through the client's local time zone, it cannot represent
+wall times that fall inside a local daylight-saving spring-forward gap (for
+example `2015-03-29 03:30:00` in `Europe/Istanbul` or `2024-03-10 02:30:00` in
+`America/New_York`) and drops Firebird's fourth fractional second digit
+(100-microsecond precision, `.SSSS`).
+
+Set `dateStrings: true` (on the connection/pool options, in a connection URI as
+`?dateStrings=true`, or per query) to decode those columns directly from their
+wire values as exact strings:
+
+| SQL type | `dateStrings` format | Example |
+| --- | --- | --- |
+| `DATE` | `YYYY-MM-DD` | `'2024-06-01'` |
+| `TIME` | `HH:MM:SS.ffff` | `'12:34:56.7894'` |
+| `TIMESTAMP` | `YYYY-MM-DD HH:MM:SS.ffff` | `'2015-03-29 03:30:00.0000'` |
+
+Pass an array of type names (e.g. `dateStrings: ['TIMESTAMP']` or
+`?dateStrings=DATE,TIMESTAMP`) to decode only selected types as strings while
+keeping `Date` objects for the rest. Binding wall-clock strings back to `DATE`,
+`TIME`, or `TIMESTAMP` parameters (including in `executeBatch`) also encodes
+the Modified Julian Day and 100-microsecond ticks directly without passing
+through `new Date()`.
 
 ### Custom type parsers (typeCast)
 

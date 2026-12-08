@@ -63,6 +63,12 @@ describe('Connection URI strings (firebird://...)', function () {
             assert.strictEqual(o.eventBaseline, true);
             assert.strictEqual(o.fetchSize, 5000);
             assert.strictEqual(parseConnectionUri('firebird://localhost/employee?eventBaseline=false').eventBaseline, false);
+            assert.strictEqual(parseConnectionUri('firebird://localhost/employee?dateStrings=true').dateStrings, true);
+            assert.strictEqual(parseConnectionUri('firebird://localhost/employee?dateStrings=false').dateStrings, false);
+            assert.deepStrictEqual(
+                parseConnectionUri('firebird://localhost/employee?dateStrings=date,timestamp').dateStrings,
+                ['DATE', 'TIMESTAMP']
+            );
         });
 
         it('should accept user/password as query parameters', function () {

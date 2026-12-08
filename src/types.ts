@@ -100,6 +100,9 @@ export type Isolation = number[];
 /** Result conversion policy for INT64/INT128-backed fixed-point values. */
 export type NumericMode = 'lossy' | 'safe' | 'string';
 
+/** Temporal SQL types selectable in the `dateStrings` option. */
+export type DateStringType = 'DATE' | 'TIME' | 'TIMESTAMP';
+
 export type TransactionOptions = {
     autoCommit?: boolean;
     autoUndo?: boolean;
@@ -185,6 +188,18 @@ export type QueryOptions = {
      * typeCast) keeps the raw server aliases.
      */
     transformKeys?: 'camel' | ((key: string) => string);
+    /**
+     * Per-query override of the `dateStrings` connection option (mysql2
+     * semantics): `true` returns `DATE` (`'YYYY-MM-DD'`), `TIME`
+     * (`'HH:MM:SS.ffff'`) and `TIMESTAMP` without time zone
+     * (`'YYYY-MM-DD HH:MM:SS.ffff'`) as exact stored strings with all four
+     * fractional digits instead of JavaScript `Date` objects — preserving
+     * wall times that fall inside a local daylight-saving gap (#454). Pass
+     * an array such as `['TIMESTAMP']` or `['DATE', 'TIMESTAMP']` to enable
+     * string decoding for selected types only, or `false` to override a
+     * connection-level `dateStrings: true`.
+     */
+    dateStrings?: boolean | DateStringType[];
     /**
      * Deliver a full result object `{ rows, fields, affectedRows,
      * recordCounts, warnings }` instead of the bare rows (callback and
@@ -500,6 +515,17 @@ export interface Options {
      * - `string` always returns an exact scaled string.
      */
     numericMode?: NumericMode;
+    /**
+     * Return zone-less temporal columns (`DATE`, `TIME`, `TIMESTAMP`) as
+     * exact stored strings (`'YYYY-MM-DD'`, `'HH:MM:SS.ffff'`,
+     * `'YYYY-MM-DD HH:MM:SS.ffff'`) instead of JavaScript `Date` objects
+     * (same option as mysql2). Preserves wall times inside the client's
+     * daylight-saving spring-forward gap and all four fractional digits
+     * (100-microsecond precision, #454). Pass an array of
+     * `'DATE' | 'TIME' | 'TIMESTAMP'` to limit string decoding to specific
+     * types. Overridable per query. Default `false`.
+     */
+    dateStrings?: boolean | DateStringType[];
     wireCompression?: boolean;
     /**
      * Enable named placeholders: SQL may use `:name` markers and params may

@@ -3,7 +3,8 @@ import { BlrReader } from './serialize';
 import { getCodec } from './codepages';
 import type { TextCodec } from './codepages';
 import type { XdrReader, XdrWriter, BlrWriter } from './serialize';
-import type { NumericMode, RecordCounts } from '../types';
+import type { DateStringType, NumericMode, RecordCounts } from '../types';
+import { parseDate } from '../utils';
 import type { Quad } from './wire-types';
 
 /***************************************
@@ -128,6 +129,7 @@ export function getFirebirdCharsetWidth(charset?: string): number {
 export interface TextEncodingOptions {
     encoding?: string;
     numericMode?: NumericMode;
+    dateStrings?: boolean | ReadonlyArray<DateStringType | string>;
     __textState?: TextState;
 }
 
@@ -758,11 +760,103 @@ export class SQLVarDouble extends SQLVarBase {
 
 //------------------------------------------------------
 
+function pad2(n: number): string {
+    return n < 10 ? '0' + n : String(n);
+}
+
+function pad4(n: number): string {
+    if (n >= 1000) return String(n);
+    if (n >= 100) return '0' + n;
+    if (n >= 10) return '00' + n;
+    return '000' + n;
+}
+
+/**
+ * Convert a Firebird Modified Julian Day (`ISC_DATE`, where 0 = 1858-11-17
+ * and 40587 = 1970-01-01) directly to proleptic Gregorian `{ year, month, day }`
+ * without passing through JavaScript `Date` (so client time zone / DST gaps
+ * never affect calendar decoding, #454).
+ */
+export function decodeFirebirdDate(nday: number): { year: number; month: number; day: number } {
+    const z = nday - DateOffset + 719468;
+    const era = Math.floor(z / 146097);
+    const doe = z - era * 146097;
+    const yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365);
+    let year = yoe + era * 400;
+    const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
+    const mp = Math.floor((5 * doy + 2) / 153);
+    const day = doy - Math.floor((153 * mp + 2) / 5) + 1;
+    const month = mp + (mp < 10 ? 3 : -9);
+    if (month <= 2) year += 1;
+    return { year, month, day };
+}
+
+/**
+ * Convert a proleptic Gregorian `{ year, month, day }` directly to a Firebird
+ * Modified Julian Day (`ISC_DATE`) without constructing a local `Date`.
+ */
+export function encodeFirebirdDate(year: number, month: number, day: number): number {
+    const y = month <= 2 ? year - 1 : year;
+    const era = Math.floor(y / 400);
+    const yoe = y - era * 400;
+    const mp = month + (month > 2 ? -3 : 9);
+    const doy = Math.floor((153 * mp + 2) / 5) + day - 1;
+    const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+    return era * 146097 + doe - 719468 + DateOffset;
+}
+
+/**
+ * Split a Firebird `ISC_TIME` count of 100-microsecond ticks since midnight
+ * into `{ hours, minutes, seconds, fractions }` (`fractions` in `0..9999`).
+ */
+export function decodeFirebirdTime(ticks: number): { hours: number; minutes: number; seconds: number; fractions: number } {
+    const fractions = ticks % 10000;
+    const totalSeconds = (ticks - fractions) / 10000;
+    const seconds = totalSeconds % 60;
+    const totalMinutes = (totalSeconds - seconds) / 60;
+    const minutes = totalMinutes % 60;
+    const hours = (totalMinutes - minutes) / 60;
+    return { hours, minutes, seconds, fractions };
+}
+
+export function formatFirebirdDate(nday: number): string {
+    const { year, month, day } = decodeFirebirdDate(nday);
+    const yearStr = year < 0 ? '-' + pad4(-year) : pad4(year);
+    return yearStr + '-' + pad2(month) + '-' + pad2(day);
+}
+
+export function formatFirebirdTime(ticks: number): string {
+    const { hours, minutes, seconds, fractions } = decodeFirebirdTime(ticks);
+    return pad2(hours) + ':' + pad2(minutes) + ':' + pad2(seconds) + '.' + pad4(fractions);
+}
+
+export function formatFirebirdTimeStamp(nday: number, ticks: number): string {
+    return formatFirebirdDate(nday) + ' ' + formatFirebirdTime(ticks);
+}
+
+export function shouldReturnDateString(
+    kind: DateStringType,
+    options?: { dateStrings?: boolean | ReadonlyArray<string> } | null
+): boolean {
+    const ds = options && options.dateStrings;
+    if (!ds) return false;
+    if (ds === true) return true;
+    if (Array.isArray(ds)) {
+        for (let i = 0; i < ds.length; i++) {
+            if (String(ds[i]).toUpperCase() === kind) return true;
+        }
+    }
+    return false;
+}
+
 export class SQLVarDate extends SQLVarBase {
-    decode(data: XdrReader, lowerV13: boolean) {
+    decode(data: XdrReader, lowerV13: boolean, options?: TextEncodingOptions) {
         var ret = data.readInt();
 
         if (!lowerV13 || !data.readInt()) {
+            if (shouldReturnDateString('DATE', options)) {
+                return formatFirebirdDate(ret);
+            }
             var d = new Date(0);
             d.setMilliseconds((ret - DateOffset) * TimeCoeff + d.getTimezoneOffset() * MsPerMinute);
             return d;
@@ -779,10 +873,13 @@ export class SQLVarDate extends SQLVarBase {
 //------------------------------------------------------
 
 export class SQLVarTime extends SQLVarBase {
-    decode(data: XdrReader, lowerV13: boolean) {
+    decode(data: XdrReader, lowerV13: boolean, options?: TextEncodingOptions) {
         var ret = data.readUInt();
 
         if (!lowerV13 || !data.readInt()) {
+            if (shouldReturnDateString('TIME', options)) {
+                return formatFirebirdTime(ret);
+            }
             var d = new Date(0);
             d.setMilliseconds(Math.floor(ret / 10) + d.getTimezoneOffset() * MsPerMinute);
             return d;
@@ -798,11 +895,14 @@ export class SQLVarTime extends SQLVarBase {
 //------------------------------------------------------
 
 export class SQLVarTimeStamp extends SQLVarBase {
-    decode(data: XdrReader, lowerV13: boolean) {
+    decode(data: XdrReader, lowerV13: boolean, options?: TextEncodingOptions) {
         var date = data.readInt();
         var time = data.readUInt();
 
         if (!lowerV13 || !data.readInt()) {
+            if (shouldReturnDateString('TIMESTAMP', options)) {
+                return formatFirebirdTimeStamp(date, time);
+            }
             var d = new Date(0);
             d.setMilliseconds((date - DateOffset) * TimeCoeff + Math.floor(time / 10) + d.getTimezoneOffset() * MsPerMinute);
             return d;
@@ -1287,16 +1387,67 @@ export class SQLParamQuad {
 
 //------------------------------------------------------
 
-export class SQLParamDate {
-    value: Date | null | undefined;
+const ISO_WALL_DATETIME_RE = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:\.(\d+))?)?)?$/;
+const DMY_WALL_DATETIME_RE = /^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:\.(\d+))?)?)?$/;
+const WALL_TIME_ONLY_RE = /^(\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:\.(\d+))?)?$/;
 
-    constructor(value: Date | null | undefined) {
+function encodeFirebirdTimeTicks(hours: number, minutes: number, seconds: number, fractionDigits?: string): number {
+    const frac = fractionDigits ? Number(fractionDigits.padEnd(4, '0').slice(0, 4)) : 0;
+    return ((hours * 3600 + minutes * 60 + seconds) * 10000) + frac;
+}
+
+/**
+ * Convert a `Date`, epoch number, or wall-clock date/time string into Firebird
+ * `{ date, time }` wire parts (`date` = Modified Julian Day, `time` =
+ * 100-microsecond ticks). Zone-less strings (`'YYYY-MM-DD[ HH:MM:SS[.ffff]]'`,
+ * `'DD.MM.YYYY[ HH:MM:SS[.ffff]]'`, `'HH:MM:SS[.ffff]'`) are converted
+ * directly without passing through `new Date()`, preserving DST-gap wall times
+ * and all four fractional second digits (#454).
+ */
+export function parseDateTimeParts(value: Date | string | number): { date: number; time: number } {
+    if (value instanceof Date) {
+        return encodeDateTimeParts(value);
+    }
+    if (typeof value === 'number') {
+        return encodeDateTimeParts(new Date(value));
+    }
+    const trimmed = String(value).trim();
+    const iso = ISO_WALL_DATETIME_RE.exec(trimmed);
+    if (iso) {
+        const date = encodeFirebirdDate(Number(iso[1]), Number(iso[2]), Number(iso[3]));
+        const time = iso[4] !== undefined
+            ? encodeFirebirdTimeTicks(Number(iso[4]), Number(iso[5]), Number(iso[6] || 0), iso[7])
+            : 0;
+        return { date, time };
+    }
+    const dmy = DMY_WALL_DATETIME_RE.exec(trimmed);
+    if (dmy) {
+        const date = encodeFirebirdDate(Number(dmy[3]), Number(dmy[2]), Number(dmy[1]));
+        const time = dmy[4] !== undefined
+            ? encodeFirebirdTimeTicks(Number(dmy[4]), Number(dmy[5]), Number(dmy[6] || 0), dmy[7])
+            : 0;
+        return { date, time };
+    }
+    const tm = WALL_TIME_ONLY_RE.exec(trimmed);
+    if (tm) {
+        const time = encodeFirebirdTimeTicks(Number(tm[1]), Number(tm[2]), Number(tm[3] || 0), tm[4]);
+        return { date: DateOffset, time };
+    }
+    return encodeDateTimeParts(parseDate(trimmed));
+}
+
+export class SQLParamDate {
+    value: Date | string | { date: number; time: number } | null | undefined;
+
+    constructor(value: Date | string | { date: number; time: number } | null | undefined) {
         this.value = value;
     }
 
     encode(data: XdrWriter): void {
         if (this.value != null) {
-            var parts = encodeDateTimeParts(this.value);
+            var parts = (this.value instanceof Date || typeof this.value === 'string')
+                ? parseDateTimeParts(this.value)
+                : this.value;
             data.addInt(parts.date);
             data.addUInt(parts.time);
         } else {

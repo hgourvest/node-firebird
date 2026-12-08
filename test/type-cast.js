@@ -128,7 +128,9 @@ describe('typeCast hook', function () {
         hook = (column, next) => {
             if (column.typeName === 'DATE') {
                 const v = next();
-                return v === null ? null : v.toISOString().slice(0, 10);
+                return v === null
+                    ? null
+                    : `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`;
             }
             return next();
         };
@@ -182,5 +184,78 @@ describe('typeCast hook', function () {
                 err ? reject(err) : resolve(rows));
         });
         assert.deepStrictEqual(viaExecute[0], ['BOB']);
+    });
+
+    it('dateStrings preserves TIMESTAMP values in client DST gaps and all 4 fractional digits (#454)', async function () {
+        const savedTz = process.env.TZ;
+        await db.queryAsync(
+            'CREATE TABLE ts_gap_test (id INT NOT NULL PRIMARY KEY, d DATE, tm TIME, ts TIMESTAMP)'
+        );
+        try {
+            // Write and read under Europe/Istanbul, America/New_York, and UTC
+            process.env.TZ = 'Europe/Istanbul';
+            await db.queryAsync(
+                'INSERT INTO ts_gap_test (id, d, tm, ts) VALUES (?, ?, ?, ?)',
+                [1, '2015-03-29', '03:30:00.0000', '2015-03-29 03:30:00']
+            );
+
+            process.env.TZ = 'America/New_York';
+            await db.queryAsync(
+                'INSERT INTO ts_gap_test (id, d, tm, ts) VALUES (?, ?, ?, ?)',
+                [2, '2024-03-10', '02:30:00.0007', '2024-03-10 02:30:00.0007']
+            );
+
+            await db.executeBatchAsync(
+                'INSERT INTO ts_gap_test (id, d, tm, ts) VALUES (?, ?, ?, ?)',
+                [
+                    [3, '2024-06-01', '12:34:56.7890', '2024-06-01 12:34:56.7890'],
+                    [4, '2024-06-01', '12:34:56.7894', '2024-06-01 12:34:56.7894'],
+                ]
+            );
+
+            const dsDb = await Firebird.attachAsync(Config.extends(config, {
+                typeCast: undefined,
+                dateStrings: true,
+            }));
+            try {
+                for (const tz of ['Europe/Istanbul', 'America/New_York', 'UTC']) {
+                    process.env.TZ = tz;
+                    const rows = await dsDb.queryAsync(
+                        'SELECT id, d, tm, ts FROM ts_gap_test ORDER BY id'
+                    );
+                    assert.deepStrictEqual(rows, [
+                        { id: 1, d: '2015-03-29', tm: '03:30:00.0000', ts: '2015-03-29 03:30:00.0000' },
+                        { id: 2, d: '2024-03-10', tm: '02:30:00.0007', ts: '2024-03-10 02:30:00.0007' },
+                        { id: 3, d: '2024-06-01', tm: '12:34:56.7890', ts: '2024-06-01 12:34:56.7890' },
+                        { id: 4, d: '2024-06-01', tm: '12:34:56.7894', ts: '2024-06-01 12:34:56.7894' },
+                    ]);
+                }
+
+                // Per-query dateStrings: false overrides connection dateStrings: true
+                const asDates = await dsDb.queryAsync(
+                    'SELECT d, ts FROM ts_gap_test WHERE id = 3',
+                    [],
+                    { dateStrings: false }
+                );
+                assert.ok(asDates[0].d instanceof Date);
+                assert.ok(asDates[0].ts instanceof Date);
+            } finally {
+                await dsDb.detachAsync();
+            }
+
+            // Per-query selective dateStrings: ['TIMESTAMP'] on a default connection
+            process.env.TZ = 'Europe/Istanbul';
+            const selective = await db.queryAsync(
+                'SELECT d, ts FROM ts_gap_test WHERE id = 1',
+                [],
+                { dateStrings: ['TIMESTAMP'] }
+            );
+            assert.ok(selective[0].d instanceof Date);
+            assert.strictEqual(selective[0].ts, '2015-03-29 03:30:00.0000');
+        } finally {
+            if (savedTz === undefined) delete process.env.TZ;
+            else process.env.TZ = savedTz;
+            await db.queryAsync('DROP TABLE ts_gap_test').catch(() => {});
+        }
     });
 });

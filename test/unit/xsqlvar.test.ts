@@ -225,6 +225,55 @@ describe('SQLVar decoding (protocol 13+, lowerV13=false)', () => {
         expect(decoded).toBeInstanceOf(Date);
         expect(decoded.getTime()).toBe(date.getTime());
     });
+
+    it('dateStrings decodes DATE, TIME, and TIMESTAMP unchanged across DST gaps and with 4 fractional digits (#454)', () => {
+        const savedTz = process.env.TZ;
+        try {
+            for (const tz of ['Europe/Istanbul', 'America/New_York', 'UTC']) {
+                process.env.TZ = tz;
+
+                // 2015-03-29 03:30:00.0000 (spring-forward gap in Europe/Istanbul)
+                const r1 = reader(w => new Xsql.SQLParamDate('2015-03-29 03:30:00').encode(w));
+                expect(new Xsql.SQLVarTimeStamp().decode(r1, false, { dateStrings: true }))
+                    .toBe('2015-03-29 03:30:00.0000');
+
+                // 2024-03-10 02:30:00.0000 (spring-forward gap in America/New_York)
+                const r2 = reader(w => new Xsql.SQLParamDate('2024-03-10 02:30:00').encode(w));
+                expect(new Xsql.SQLVarTimeStamp().decode(r2, false, { dateStrings: true }))
+                    .toBe('2024-03-10 02:30:00.0000');
+
+                // Fourth fractional digit (100-microsecond tick precision)
+                const r3 = reader(w => new Xsql.SQLParamDate('2024-06-01 12:34:56.7894').encode(w));
+                expect(new Xsql.SQLVarTimeStamp().decode(r3, false, { dateStrings: true }))
+                    .toBe('2024-06-01 12:34:56.7894');
+
+                // DATE and TIME individually + selective array form
+                const dParts = Xsql.parseDateTimeParts('0001-01-01');
+                expect(new Xsql.SQLVarDate().decode(reader(w => w.addInt(dParts.date)), false, { dateStrings: true }))
+                    .toBe('0001-01-01');
+                const dMax = Xsql.parseDateTimeParts('9999-12-31');
+                expect(new Xsql.SQLVarDate().decode(reader(w => w.addInt(dMax.date)), false, { dateStrings: ['DATE'] }))
+                    .toBe('9999-12-31');
+                expect(new Xsql.SQLVarDate().decode(reader(w => w.addInt(0)), false, { dateStrings: true }))
+                    .toBe('1858-11-17');
+
+                const tParts = Xsql.parseDateTimeParts('23:59:59.0007');
+                expect(new Xsql.SQLVarTime().decode(reader(w => w.addUInt(tParts.time)), false, { dateStrings: ['TIME'] }))
+                    .toBe('23:59:59.0007');
+
+                // Non-selected types still decode to Date
+                const dAsDate = new Xsql.SQLVarDate().decode(
+                    reader(w => w.addInt(Xsql.encodeFirebirdDate(2024, 6, 1))),
+                    false,
+                    { dateStrings: ['TIMESTAMP'] }
+                );
+                expect(dAsDate).toBeInstanceOf(Date);
+            }
+        } finally {
+            if (savedTz === undefined) delete process.env.TZ;
+            else process.env.TZ = savedTz;
+        }
+    });
 });
 
 describe('SQLParam encoding', () => {
