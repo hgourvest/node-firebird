@@ -772,11 +772,12 @@ describe('Firebird Wire Protocol – offline mock-server tests', function () {
     const refusals = [
         { name: 'attach() when op_attach is refused', entry: 'attach', refuse: [Const.op_attach] },
         { name: 'attach() when op_connect is refused', entry: 'attach', refuse: [Const.op_connect] },
+        { name: 'attach() with manager: true when op_service_attach is refused', entry: 'attach', extraOptions: { manager: true }, refuse: [Const.op_service_attach] },
         { name: 'create() when op_create is refused', entry: 'create', refuse: [Const.op_create] },
         { name: 'attachOrCreate() when op_attach and op_create are refused', entry: 'attachOrCreate', refuse: [Const.op_attach, Const.op_create] },
     ];
 
-    for (const { name, entry, refuse } of refusals) {
+    for (const { name, entry, extraOptions, refuse } of refusals) {
         it(`should close the socket after a refused ${name}`, async function () {
             const serverSockets = [];
             const { server, port } = await startMockServer(socket => {
@@ -799,6 +800,7 @@ describe('Firebird Wire Protocol – offline mock-server tests', function () {
                         user:     'SYSDBA',
                         password: 'masterkey',
                         retryConnectionInterval: 50,
+                        ...extraOptions,
                     }, e => resolve(e));
                 });
                 assert.ok(err, 'the refusal should reach the callback');
@@ -817,6 +819,111 @@ describe('Firebird Wire Protocol – offline mock-server tests', function () {
                 assert.strictEqual(serverSockets.length, 1, 'the client should not reconnect after the refusal');
             } finally {
                 // server.close() waits for open connections, e.g. after a failure
+                serverSockets.forEach(s => s.destroy());
+                await stopMockServer(server);
+            }
+        });
+    }
+
+    it('should close the socket when op_connect is rejected with op_reject or an auth plugin mismatch', async function () {
+        const cases = [
+            {
+                extraOptions: {},
+                reply: () => {
+                    const w = new XdrWriter(8);
+                    w.addInt(Const.op_reject);
+                    return w.getData();
+                },
+                expectedMessage: /rejected/i,
+            },
+            {
+                extraOptions: { pluginName: 'Legacy_Auth' },
+                reply: () => buildOpCondAcceptSRP(Const.PROTOCOL_VERSION14, SRP_TEST_SALT, 12345n),
+                expectedMessage: /Server don't accept plugin/,
+            },
+        ];
+
+        for (const { extraOptions, reply, expectedMessage } of cases) {
+            const serverSockets = [];
+            const { server, port } = await startMockServer(socket => {
+                serverSockets.push(socket);
+                makeDispatcher(socket, (s, opcode) => {
+                    if (opcode === Const.op_connect) {
+                        s.write(reply());
+                    }
+                });
+            });
+
+            try {
+                const err = await new Promise(resolve => {
+                    Firebird.attach({
+                        host: '127.0.0.1',
+                        port,
+                        database: '/mock/missing.fdb',
+                        user: 'SYSDBA',
+                        password: 'masterkey',
+                        retryConnectionInterval: 50,
+                        ...extraOptions,
+                    }, e => resolve(e));
+                });
+                assert.ok(err, 'the rejection should reach the callback');
+                assert.match(err.message, expectedMessage);
+
+                const closed = serverSockets[0].closed || await new Promise(resolve => {
+                    const timer = setTimeout(() => resolve(false), 1000);
+                    serverSockets[0].once('close', () => { clearTimeout(timer); resolve(true); });
+                });
+                assert.ok(closed, 'the client should close its socket after op_connect rejection');
+
+                await new Promise(resolve => setTimeout(resolve, 200));
+                assert.strictEqual(serverSockets.length, 1, 'the client should not reconnect after op_connect rejection');
+            } finally {
+                serverSockets.forEach(s => s.destroy());
+                await stopMockServer(server);
+            }
+        }
+    });
+
+    for (const { entry, dropOn } of [
+        { entry: 'attach', dropOn: Const.op_attach },
+        { entry: 'create', dropOn: Const.op_create },
+        { entry: 'attachOrCreate', dropOn: Const.op_attach },
+    ]) {
+        it(`should not auto-reconnect when the server drops the socket mid-${entry}()`, async function () {
+            const serverSockets = [];
+            const { server, port } = await startMockServer(socket => {
+                serverSockets.push(socket);
+                makeDispatcher(socket, (s, opcode) => {
+                    if (opcode === Const.op_connect) {
+                        s.write(buildOpAcceptData('Legacy_Auth'));
+                    } else if (opcode === dropOn) {
+                        s.destroy();
+                    }
+                });
+            });
+
+            try {
+                let calls = 0;
+                const err = await new Promise(resolve => {
+                    Firebird[entry]({
+                        host: '127.0.0.1',
+                        port,
+                        database: '/mock/missing.fdb',
+                        user: 'SYSDBA',
+                        password: 'masterkey',
+                        retryConnectionInterval: 50,
+                    }, e => {
+                        calls++;
+                        resolve(e);
+                    });
+                });
+                assert.ok(err, 'the connection drop should reach the callback');
+                assert.notStrictEqual(err.message, 'Connection is closed.', 'should report the lost-connection error rather than masking it');
+
+                await new Promise(resolve => setTimeout(resolve, 200));
+                assert.strictEqual(calls, 1, 'callback should be invoked once');
+                assert.strictEqual(serverSockets.length, 1, 'failed initial attach/create must not start background auto-reconnect');
+            } finally {
                 serverSockets.forEach(s => s.destroy());
                 await stopMockServer(server);
             }

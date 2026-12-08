@@ -431,12 +431,11 @@ class Connection {
 
             self._rejectPending(lostError);
 
-            // Pooled connections do not self-reconnect: the pool is the
-            // recovery authority (dead-connection check on checkout + the
-            // reaper), and a background reconnect here would produce a
-            // zombie attachment the pool no longer tracks — whose own
-            // failures then surface as uncatchable async errors.
-            if (self.options && self.options.isPool) {
+            // If a pending initial attach/create callback marked the
+            // connection detached on error (#448), or if this is a pooled
+            // connection (where the pool owns recovery), do not start the
+            // automatic background reconnect.
+            if (self._isDetach || (self.options && self.options.isPool)) {
                 return;
             }
 
@@ -2931,6 +2930,11 @@ function decodeResponse(
         var item: Xsql.SQLVarBase, op: number, response: WireResponse;
 
         switch (r) {
+            case Const.op_reject: {
+                var errReject = new Error('Connection rejected by Firebird server');
+                doError(errReject, callback);
+                return cb(errReject);
+            }
             case Const.op_response:
 
                 if (callback) {
@@ -3299,7 +3303,9 @@ function decodeResponse(
                         } else if (accept.pluginName === Const.AUTH_PLUGIN_LEGACY) {
                             accept.authData = crypt.crypt(cnx.options.password!, Const.LEGACY_AUTH_SALT).substring(2);
                         } else {
-                            return cb(new Error('Unknow auth plugin : ' + accept.pluginName));
+                            var errUnknownPlugin = new Error('Unknow auth plugin : ' + accept.pluginName);
+                            doError(errUnknownPlugin, callback);
+                            return cb(errUnknownPlugin);
                         }
                     } else {
                         accept.authData = '';
@@ -3482,7 +3488,9 @@ function decodeResponse(
                 if (!cnx.options.pluginName) {
                     if (cnx.accept && cnx.accept.pluginName === pluginName) {
                         // Erreur plugin not able to connect
-                        return cb(new Error("Unable to connect with plugin " + cnx.accept.pluginName));
+                        var errUnablePlugin = new Error("Unable to connect with plugin " + cnx.accept.pluginName);
+                        doError(errUnablePlugin, callback);
+                        return cb(errUnablePlugin);
                     }
 
                     if (pluginName === Const.AUTH_PLUGIN_LEGACY) { // Fallback to LegacyAuth
@@ -3507,7 +3515,9 @@ function decodeResponse(
                         cnx.options.pluginName || 'none',
                         cnx._authStartTime ? Date.now() - cnx._authStartTime : -1);
                 }
-                return cb(new Error('Unhandled server op_cont_auth for plugin: ' + pluginName));
+                var errUnhandledContAuth = new Error('Unhandled server op_cont_auth for plugin: ' + pluginName);
+                doError(errUnhandledContAuth, callback);
+                return cb(errUnhandledContAuth);
             case Const.op_crypt_key_callback:
                 // Database encryption key callback
                 // Read server data (plugin data sent by server)

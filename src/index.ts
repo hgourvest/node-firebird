@@ -211,15 +211,26 @@ export let connection: Connection | undefined;
  * (#448). The connection is marked as detached first, so the socket's
  * 'close' handler does not start the automatic reconnect.
  */
-function closeOnError(cnx: Connection, callback: (err: any, ret?: any) => void) {
+function closeOnError(cnx: Connection, callback?: (err: any, ret?: any) => void) {
+    var settled = false;
     return function(err: any, ret?: any) {
+        if (settled) {
+            return;
+        }
+        settled = true;
         if (err) {
             cnx._isDetach = true;
             cnx._isClosed = true;
+            cnx._queue = [];
+            cnx._pending = [];
             cnx._clearWatchdog();
-            cnx._socket.destroy();
+            if (cnx._socket) {
+                cnx._socket.destroy();
+            }
         }
-        callback(err, ret);
+        if (callback) {
+            callback(err, ret);
+        }
     };
 }
 
@@ -338,7 +349,16 @@ export function attachOrCreate(options: Options | string, callback: DatabaseCall
                         self.db.emit('connect', ret);
                     // DatabaseCallback stays permissive (db non-optional) for
                     // API users; internally the error path passes no db
-                    doCallback(ret, callback as Callback<Database>);
+                    doCallback(ret, done as Callback<Database>);
+                    return;
+                }
+
+                // If the connection itself was lost or timed out during
+                // op_attach, report that error directly instead of attempting
+                // op_create on a closed socket (which would mask it with
+                // 'Connection is closed.').
+                if (cnx._isClosed) {
+                    done(err);
                     return;
                 }
 
