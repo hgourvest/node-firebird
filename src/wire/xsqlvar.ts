@@ -940,6 +940,8 @@ export type SQLParamValue =
     | SQLParamBuffer
     | SQLParamQuad
     | SQLParamDate
+    | SQLParamTimeTz
+    | SQLParamTimeStampTz
     | SQLParamBool;
 
 export class SQLParamInt {
@@ -1228,6 +1230,35 @@ export function encodeDateTimeParts(value: Date): { date: number; time: number }
     return { date: date, time: time };
 }
 
+/**
+ * Firebird RDB$TIME_ZONE_ID for 'UTC' (64909), sign-extended as a 16-bit
+ * XDR short (-627, 0xfffffd8d) matching Firebird's own xdr_short wire layout.
+ */
+export const UTC_TIME_ZONE_ID = 64909;
+export const UTC_TIME_ZONE_WIRE = (UTC_TIME_ZONE_ID << 16) >> 16;
+export const ONE_DAY_OFFSET_BASE = 1439;
+
+/**
+ * Split a JS Date into UTC modified-Julian `date` and 100-microsecond `time`
+ * for `TIMESTAMP WITH TIME ZONE` / `TIME WITH TIME ZONE` wire parameters
+ * (#451). Unlike `encodeDateTimeParts`, this never shifts by the client's
+ * local timezone offset.
+ */
+export function encodeUtcDateTimeParts(value: Date): { date: number; time: number } {
+    var ms = value.getTime();
+    var time = ms % TimeCoeff;
+    var date = (ms - time) / TimeCoeff + DateOffset;
+    time *= 10;
+
+    // check overflow (dates before 1970-01-01T00:00:00Z)
+    if (time < 0) {
+        date--;
+        time = TimeCoeff * 10 + time;
+    }
+
+    return { date: date, time: time };
+}
+
 //------------------------------------------------------
 
 export class SQLParamQuad {
@@ -1277,6 +1308,64 @@ export class SQLParamDate {
 
     calcBlr(blr: BlrWriter): void {
         blr.addByte(Const.blr_timestamp);
+    }
+}
+
+//------------------------------------------------------
+
+export class SQLParamTimeTz {
+    value: Date | null | undefined;
+    timeZoneWire: number;
+
+    constructor(value: Date | null | undefined, timeZoneWire = UTC_TIME_ZONE_WIRE) {
+        this.value = value;
+        this.timeZoneWire = timeZoneWire;
+    }
+
+    encode(data: XdrWriter): void {
+        if (this.value != null) {
+            var parts = encodeUtcDateTimeParts(this.value);
+            data.addUInt(parts.time);
+            data.addInt(this.timeZoneWire);
+        } else {
+            data.addUInt(0);
+            data.addInt(0);
+            data.addInt(1);
+        }
+    }
+
+    calcBlr(blr: BlrWriter): void {
+        blr.addByte(Const.blr_sql_time_tz);
+    }
+}
+
+//------------------------------------------------------
+
+export class SQLParamTimeStampTz {
+    value: Date | null | undefined;
+    timeZoneWire: number;
+
+    constructor(value: Date | null | undefined, timeZoneWire = UTC_TIME_ZONE_WIRE) {
+        this.value = value;
+        this.timeZoneWire = timeZoneWire;
+    }
+
+    encode(data: XdrWriter): void {
+        if (this.value != null) {
+            var parts = encodeUtcDateTimeParts(this.value);
+            data.addInt(parts.date);
+            data.addUInt(parts.time);
+            data.addInt(this.timeZoneWire);
+        } else {
+            data.addInt(0);
+            data.addUInt(0);
+            data.addInt(0);
+            data.addInt(1);
+        }
+    }
+
+    calcBlr(blr: BlrWriter): void {
+        blr.addByte(Const.blr_timestamp_tz);
     }
 }
 

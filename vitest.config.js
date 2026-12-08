@@ -40,6 +40,7 @@ module.exports = defineConfig({
             'test/encoding.js',
             'test/codepages.js',
             'test/timezone.js',
+            'test/timezone-integration.js',
             'test/decfloat.js',
             'test/decfloat-live.js',
             'test/mock-server.js',

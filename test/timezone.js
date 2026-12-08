@@ -1,5 +1,6 @@
 const Xsql = require('../lib/wire/xsqlvar');
-const { XdrReader } = require('../lib/wire/serialize');
+const Const = require('../lib/wire/const');
+const { XdrReader, XdrWriter, BlrWriter } = require('../lib/wire/serialize');
 
 describe('Timezone Support (Firebird 4.0)', () => {
     // Mock constants for date calculation matching xsqlvar.js
@@ -212,6 +213,80 @@ describe('Timezone Support (Firebird 4.0)', () => {
             };
             for (const tz of ['UTC', 'Europe/Bucharest', 'Australia/Sydney', 'America/Sao_Paulo']) {
                 expect(decodeTimeTz(tz).getUTCHours(), `TIME WITH TIME ZONE in ${tz}`).toBe(12);
+            }
+        });
+    });
+
+    describe('issue #451: binding Date to TIMESTAMP WITH TIME ZONE / TIME WITH TIME ZONE', () => {
+        const originalTZ = process.env.TZ;
+        afterEach(() => {
+            if (originalTZ === undefined) delete process.env.TZ;
+            else process.env.TZ = originalTZ;
+        });
+
+        it('SQLParamTimeStampTz emits blr_timestamp_tz and UTC date/time across client time zones', () => {
+            const instant = new Date('2026-12-05T10:14:15.123Z');
+            const expectedDate = Date.UTC(2026, 11, 5) / TimeCoeff + DateOffset;
+            const expectedTime = ((10 * 3600 + 14 * 60 + 15) * 1000 + 123) * 10;
+
+            for (const tz of ['Europe/Istanbul', 'America/Sao_Paulo', 'Australia/Sydney', 'UTC']) {
+                process.env.TZ = tz;
+                const param = new Xsql.SQLParamTimeStampTz(instant);
+
+                const blr = new BlrWriter(8);
+                param.calcBlr(blr);
+                expect(blr.buffer.subarray(0, blr.pos)).toEqual(Buffer.from([Const.blr_timestamp_tz]));
+
+                const writer = new XdrWriter(16);
+                param.encode(writer);
+                const encoded = writer.getData();
+                expect(encoded.length).toBe(12);
+                expect(encoded.readInt32BE(0)).toBe(expectedDate);
+                expect(encoded.readUInt32BE(4)).toBe(expectedTime);
+                expect(encoded.readInt32BE(8)).toBe(Xsql.UTC_TIME_ZONE_WIRE);
+
+                // Round-trip through SQLVarTimeStampTz.decode (protocol >= 13)
+                const decoded = new Xsql.SQLVarTimeStampTz().decode(new XdrReader(encoded), false);
+                expect(decoded.toISOString()).toBe('2026-12-05T10:14:15.123Z');
+            }
+        });
+
+        it('SQLParamTimeStampTz handles pre-1970 UTC instants across client time zones', () => {
+            const instant = new Date('1969-12-31T23:45:00.500Z');
+            for (const tz of ['Europe/Istanbul', 'America/Sao_Paulo', 'UTC']) {
+                process.env.TZ = tz;
+                const param = new Xsql.SQLParamTimeStampTz(instant);
+                const writer = new XdrWriter(16);
+                param.encode(writer);
+                const decoded = new Xsql.SQLVarTimeStampTz().decode(new XdrReader(writer.getData()), false);
+                expect(decoded.toISOString()).toBe('1969-12-31T23:45:00.500Z');
+            }
+        });
+
+        it('SQLParamTimeTz emits blr_sql_time_tz and UTC time-of-day across client time zones', () => {
+            const instant = new Date('2026-12-05T10:14:15.123Z');
+            const expectedTime = ((10 * 3600 + 14 * 60 + 15) * 1000 + 123) * 10;
+
+            for (const tz of ['Europe/Istanbul', 'America/Sao_Paulo', 'UTC']) {
+                process.env.TZ = tz;
+                const param = new Xsql.SQLParamTimeTz(instant);
+
+                const blr = new BlrWriter(8);
+                param.calcBlr(blr);
+                expect(blr.buffer.subarray(0, blr.pos)).toEqual(Buffer.from([Const.blr_sql_time_tz]));
+
+                const writer = new XdrWriter(16);
+                param.encode(writer);
+                const encoded = writer.getData();
+                expect(encoded.length).toBe(8);
+                expect(encoded.readUInt32BE(0)).toBe(expectedTime);
+                expect(encoded.readInt32BE(4)).toBe(Xsql.UTC_TIME_ZONE_WIRE);
+
+                const decoded = new Xsql.SQLVarTimeTz().decode(new XdrReader(encoded), false);
+                expect(decoded.getUTCHours()).toBe(10);
+                expect(decoded.getUTCMinutes()).toBe(14);
+                expect(decoded.getUTCSeconds()).toBe(15);
+                expect(decoded.getUTCMilliseconds()).toBe(123);
             }
         });
     });

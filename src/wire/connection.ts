@@ -2104,11 +2104,15 @@ class Connection {
                         case Const.SQL_TYPE_DATE:
                         case Const.SQL_TYPE_TIME:
                         case Const.SQL_TIMESTAMP:
+                            ret[i] = new Xsql.SQLParamDate(null);
+                            break;
                         case Const.SQL_TIME_TZ:
                         case Const.SQL_TIME_TZ_EX:
+                            ret[i] = new Xsql.SQLParamTimeTz(null);
+                            break;
                         case Const.SQL_TIMESTAMP_TZ:
                         case Const.SQL_TIMESTAMP_TZ_EX:
-                            ret[i] = new Xsql.SQLParamDate(null);
+                            ret[i] = new Xsql.SQLParamTimeStampTz(null);
                             break;
                         case Const.SQL_BLOB:
                         case Const.SQL_ARRAY:
@@ -2160,16 +2164,36 @@ class Connection {
                         case Const.SQL_TIMESTAMP:
                         case Const.SQL_TYPE_DATE:
                         case Const.SQL_TYPE_TIME:
-                        case Const.SQL_TIME_TZ:
-                        case Const.SQL_TIME_TZ_EX:
-                        case Const.SQL_TIMESTAMP_TZ:
-                        case Const.SQL_TIMESTAMP_TZ_EX:
                             if (value instanceof Date)
                                 ret[i] = new Xsql.SQLParamDate(value);
                             else if (typeof(value) === 'string')
                                 ret[i] = new Xsql.SQLParamDate(parseDate(value));
                             else
                                 ret[i] = new Xsql.SQLParamDate(new Date(value as number));
+
+                            step(i + 1);
+                            break;
+
+                        case Const.SQL_TIME_TZ:
+                        case Const.SQL_TIME_TZ_EX:
+                            if (value instanceof Date)
+                                ret[i] = new Xsql.SQLParamTimeTz(value);
+                            else if (typeof(value) === 'number')
+                                ret[i] = new Xsql.SQLParamTimeTz(new Date(value));
+                            else
+                                ret[i] = textParam(self.options, String(value));
+
+                            step(i + 1);
+                            break;
+
+                        case Const.SQL_TIMESTAMP_TZ:
+                        case Const.SQL_TIMESTAMP_TZ_EX:
+                            if (value instanceof Date)
+                                ret[i] = new Xsql.SQLParamTimeStampTz(value);
+                            else if (typeof(value) === 'number')
+                                ret[i] = new Xsql.SQLParamTimeStampTz(new Date(value));
+                            else
+                                ret[i] = textParam(self.options, String(value));
 
                             step(i + 1);
                             break;
@@ -4096,6 +4120,26 @@ function buildBatchEncoders(input: Xsql.SQLVarBase[], options: InternalOptions) 
         if (typeof v === 'string') return parseDate(v);
         return new Date(v as number);
     };
+    var toUtcTzDate = function(v: unknown): Date {
+        if (v instanceof Date) return v;
+        if (typeof v === 'number') return new Date(v);
+        if (typeof v === 'string') {
+            var trimmed = v.trim();
+            // Normalise Firebird 'YYYY-MM-DD HH:MM:SS.fff UTC' / 'GMT' / '±HH:MM' for Date.parse
+            var fbUtc = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s*(?:UTC|GMT|Etc\/UTC|Etc\/GMT)$/i.exec(trimmed);
+            if (fbUtc) return new Date(fbUtc[1] + 'T' + fbUtc[2] + 'Z');
+            var fbOff = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s*([+-]\d{2}:\d{2})$/.exec(trimmed);
+            if (fbOff) return new Date(fbOff[1] + 'T' + fbOff[2] + fbOff[3]);
+            var timeUtc = /^(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s*(?:UTC|GMT|Etc\/UTC|Etc\/GMT|Z)$/i.exec(trimmed);
+            if (timeUtc) return new Date('1970-01-01T' + timeUtc[1] + 'Z');
+            var timeOff = /^(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s*([+-]\d{2}:\d{2})$/.exec(trimmed);
+            if (timeOff) return new Date('1970-01-01T' + timeOff[1] + timeOff[2]);
+            var parsed = new Date(trimmed);
+            if (!Number.isNaN(parsed.getTime())) return parsed;
+            return parseDate(trimmed);
+        }
+        return new Date(String(v));
+    };
     for (var j = 0; j < input.length; j++) {
         var meta = input[j];
         var column = j + 1;
@@ -4209,6 +4253,46 @@ function buildBatchEncoders(input: Xsql.SQLVarBase[], options: InternalOptions) 
                     msg.addUInt(Xsql.encodeDateTimeParts(toDate(v)).time);
                 });
                 align(4); offset += 4;
+                break;
+
+            case Const.SQL_TIMESTAMP_TZ:
+                encoders.push(function(msg: XdrWriter, v: unknown) {
+                    var parts = Xsql.encodeUtcDateTimeParts(toUtcTzDate(v));
+                    msg.addInt(parts.date);
+                    msg.addUInt(parts.time);
+                    msg.addInt(Xsql.UTC_TIME_ZONE_WIRE);
+                });
+                align(4); offset += meta.length || 12;
+                break;
+
+            case Const.SQL_TIMESTAMP_TZ_EX:
+                encoders.push(function(msg: XdrWriter, v: unknown) {
+                    var parts = Xsql.encodeUtcDateTimeParts(toUtcTzDate(v));
+                    msg.addInt(parts.date);
+                    msg.addUInt(parts.time);
+                    msg.addInt(Xsql.UTC_TIME_ZONE_WIRE);
+                    msg.addInt(0);
+                });
+                align(4); offset += meta.length || 16;
+                break;
+
+            case Const.SQL_TIME_TZ:
+                encoders.push(function(msg: XdrWriter, v: unknown) {
+                    var parts = Xsql.encodeUtcDateTimeParts(toUtcTzDate(v));
+                    msg.addUInt(parts.time);
+                    msg.addInt(Xsql.UTC_TIME_ZONE_WIRE);
+                });
+                align(4); offset += meta.length || 8;
+                break;
+
+            case Const.SQL_TIME_TZ_EX:
+                encoders.push(function(msg: XdrWriter, v: unknown) {
+                    var parts = Xsql.encodeUtcDateTimeParts(toUtcTzDate(v));
+                    msg.addUInt(parts.time);
+                    msg.addInt(Xsql.UTC_TIME_ZONE_WIRE);
+                    msg.addInt(0);
+                });
+                align(4); offset += meta.length || 12;
                 break;
 
             case Const.SQL_BLOB:
