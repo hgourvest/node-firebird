@@ -699,7 +699,6 @@ export class SQLVarDecFloat16 extends SQLVarBase {
 
     calcBlr(blr: BlrWriter): void {
         blr.addByte(Const.blr_dec64);
-        blr.addShort(0);
     }
 }
 
@@ -718,7 +717,6 @@ export class SQLVarDecFloat34 extends SQLVarBase {
 
     calcBlr(blr: BlrWriter): void {
         blr.addByte(Const.blr_dec128);
-        blr.addShort(0);
     }
 }
 
@@ -1102,7 +1100,6 @@ export class SQLParamDecFloat16 {
 
     calcBlr(blr: BlrWriter): void {
         blr.addByte(Const.blr_dec64);
-        blr.addShort(0);
     }
 
     encode(data: XdrWriter): void {
@@ -1126,7 +1123,6 @@ export class SQLParamDecFloat34 {
 
     calcBlr(blr: BlrWriter): void {
         blr.addByte(Const.blr_dec128);
-        blr.addShort(0);
     }
 
     encode(data: XdrWriter): void {

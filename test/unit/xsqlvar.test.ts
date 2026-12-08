@@ -332,7 +332,12 @@ describe('SQLVar/SQLParam BLR generation', () => {
         expect(blrOf(new Xsql.SQLParamInt128(1n))[0]).toBe(Const.blr_int128);
         expect(blrOf(new Xsql.SQLParamDate(new Date()))[0]).toBe(Const.blr_timestamp);
         expect(blrOf(new Xsql.SQLParamBool(true))[0]).toBe(Const.blr_short);
-        expect(blrOf(new Xsql.SQLParamDouble(1.5))[0]).toBe(Const.blr_double);
+        expect(blrOf(new Xsql.SQLParamDouble(1.5))).toEqual([Const.blr_double]);
+        // DECFLOAT BLR descriptors carry NO scale byte (#450)
+        expect(blrOf(new Xsql.SQLVarDecFloat16())).toEqual([Const.blr_dec64]);
+        expect(blrOf(new Xsql.SQLVarDecFloat34())).toEqual([Const.blr_dec128]);
+        expect(blrOf(new Xsql.SQLParamDecFloat16('1.5'))).toEqual([Const.blr_dec64]);
+        expect(blrOf(new Xsql.SQLParamDecFloat34('2.25'))).toEqual([Const.blr_dec128]);
     });
 
     it('SQLParamString sizes the BLR by byte length', () => {

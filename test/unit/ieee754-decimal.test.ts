@@ -6,13 +6,17 @@ import {
     decodeDecimal128,
 } from '../../src/ieee754-decimal';
 
-// Hex vectors generated with the original pre-TypeScript
-// lib/ieee754-decimal.js implementation.
+// Wire-format IEEE 754-2008 DPD vectors verified directly against Firebird 4/5/6.
 describe('Decimal64 (DECFLOAT 16)', () => {
-    it('matches legacy encoding vectors', () => {
-        expect(encodeDecimal64('123.45').toString('hex')).toBe('2230000000003039');
+    it('matches Firebird IEEE 754 DPD wire vectors', () => {
+        expect(encodeDecimal64(0).toString('hex')).toBe('2238000000000000');
+        expect(encodeDecimal64('1.5').toString('hex')).toBe('2234000000000015');
+        expect(encodeDecimal64('123.45').toString('hex')).toBe('22300000000049c5');
+        expect(encodeDecimal64('-123.45').toString('hex')).toBe('a2300000000049c5');
         expect(encodeDecimal64('-0.001').toString('hex')).toBe('a22c000000000001');
-        expect(encodeDecimal64(0).toString('hex')).toBe('0000000000000000');
+        expect(encodeDecimal64('8901234567890123').toString('hex')).toBe('6a388d4d2e7078a3');
+        expect(encodeDecimal64('9999999999999999').toString('hex')).toBe('6e38ff3fcff3fcff');
+        expect(encodeDecimal64('1.5E+100').toString('hex')).toBe('23c4000000000015');
     });
 
     it('round-trips decimal strings', () => {
@@ -44,9 +48,16 @@ describe('Decimal64 (DECFLOAT 16)', () => {
 });
 
 describe('Decimal128 (DECFLOAT 34)', () => {
-    it('matches legacy encoding vectors', () => {
-        expect(encodeDecimal128('12345678901234567890.123').toString('hex'))
-            .toBe('220740000000029d42b64e76714244cb');
+    it('matches Firebird IEEE 754 DPD wire vectors', () => {
+        expect(encodeDecimal128(0).toString('hex')).toBe('22080000000000000000000000000000');
+        expect(encodeDecimal128('2.25').toString('hex')).toBe('22078000000000000000000000000125');
+        expect(encodeDecimal128('-123.45').toString('hex')).toBe('a20780000000000000000000000049c5');
+        expect(encodeDecimal128('8901234567890123456789012345678901').toString('hex'))
+            .toBe('6a0808d4d2e7078a395bcf049c5de08d');
+        expect(encodeDecimal128('9999999999999999999999999999999999').toString('hex'))
+            .toBe('6e080ff3fcff3fcff3fcff3fcff3fcff');
+        expect(encodeDecimal128('2.25E+1000').toString('hex'))
+            .toBe('23018000000000000000000000000125');
     });
 
     it('round-trips high-precision values', () => {

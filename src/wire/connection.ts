@@ -2121,6 +2121,12 @@ class Connection {
                         case Const.SQL_BOOLEAN:
                             ret[i] = new Xsql.SQLParamInt(null);
                             break;
+                        case Const.SQL_DEC16:
+                            ret[i] = new Xsql.SQLParamDecFloat16(null);
+                            break;
+                        case Const.SQL_DEC34:
+                            ret[i] = new Xsql.SQLParamDecFloat34(null);
+                            break;
                         default:
                             ret[i] = new Xsql.SQLParamString(null);
                     }
@@ -2130,6 +2136,26 @@ class Connection {
                         case Const.SQL_BLOB:
                             putBlobData(i, value, function() { step(i + 1); });
                             break;
+
+                        case Const.SQL_DEC16:
+                        case Const.SQL_DEC34: {
+                            const isDec16 = meta.type === Const.SQL_DEC16;
+                            if (typeof value === 'number' || typeof value === 'bigint') {
+                                ret[i] = isDec16
+                                    ? new Xsql.SQLParamDecFloat16(value)
+                                    : new Xsql.SQLParamDecFloat34(value);
+                            } else if (Buffer.isBuffer(value) && value.length === (isDec16 ? 8 : 16)) {
+                                ret[i] = isDec16
+                                    ? new Xsql.SQLParamDecFloat16(value as unknown as string)
+                                    : new Xsql.SQLParamDecFloat34(value as unknown as string);
+                            } else {
+                                // Send strings in the connection charset so Firebird applies
+                                // its session DECFLOAT ROUND / TRAPS settings when parsing.
+                                ret[i] = textParam(self.options, String(value));
+                            }
+                            step(i + 1);
+                            break;
+                        }
 
                         case Const.SQL_TIMESTAMP:
                         case Const.SQL_TYPE_DATE:
