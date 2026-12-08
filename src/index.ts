@@ -204,6 +204,36 @@ export const SQL_TYPES: Readonly<Record<string, number>> = Object.freeze({
  */
 export let connection: Connection | undefined;
 
+/**
+ * Wrap a callback so that an error closes the connection. After a refused
+ * op_connect, op_attach or op_create the server keeps the socket open, so
+ * without this a failed attach leaks the socket and keeps the process alive
+ * (#448). The connection is marked as detached first, so the socket's
+ * 'close' handler does not start the automatic reconnect.
+ */
+function closeOnError(cnx: Connection, callback?: (err: any, ret?: any) => void) {
+    var settled = false;
+    return function(err: any, ret?: any) {
+        if (settled) {
+            return;
+        }
+        settled = true;
+        if (err) {
+            cnx._isDetach = true;
+            cnx._isClosed = true;
+            cnx._queue = [];
+            cnx._pending = [];
+            cnx._clearWatchdog();
+            if (cnx._socket) {
+                cnx._socket.destroy();
+            }
+        }
+        if (callback) {
+            callback(err, ret);
+        }
+    };
+}
+
 export function attach(options: Options | string, callback: DatabaseCallback): void;
 export function attach(options: SvcMgrOptions, callback: ServiceManagerCallback): void;
 export function attach(options: any, callback: any): void {
@@ -222,14 +252,15 @@ export function attach(options: any, callback: any): void {
             return;
         }
 
+        var done = closeOnError(cnx, callback);
         cnx.connect(options, function(err: any) {
             if (err) {
-                doError(err, callback);
+                doError(err, done);
             } else {
                 if (manager)
-                    cnx.svcattach(options, callback);
+                    cnx.svcattach(options, done);
                 else
-                    cnx.attach(options, callback);
+                    cnx.attach(options, done);
             }
         });
 
@@ -269,14 +300,15 @@ export function create(options: Options | string, callback: DatabaseCallback): v
             return;
         }
 
+        var done = closeOnError(cnx, callback);
         cnx.connect(options, function(err: any) {
             if (err) {
                 if (self.db) self.db.emit('error', err);
-                doError(err, callback);
+                doError(err, done);
                 return;
             }
 
-            cnx.createDatabase(options, callback as any);
+            cnx.createDatabase(options, done);
         });
     }, options);
 }
@@ -300,10 +332,13 @@ export function attachOrCreate(options: Options | string, callback: DatabaseCall
             return;
         }
 
+        // A refused attach is expected here and followed by op_create on the
+        // same connection, so only the connect and create steps close it.
+        var done = closeOnError(cnx, callback);
         cnx.connect(options, function(err: any) {
 
             if (err) {
-                doError(err, callback);
+                doError(err, done);
                 return;
             }
 
@@ -314,11 +349,20 @@ export function attachOrCreate(options: Options | string, callback: DatabaseCall
                         self.db.emit('connect', ret);
                     // DatabaseCallback stays permissive (db non-optional) for
                     // API users; internally the error path passes no db
-                    doCallback(ret, callback as Callback<Database>);
+                    doCallback(ret, done as Callback<Database>);
                     return;
                 }
 
-                cnx.createDatabase(options, callback as any);
+                // If the connection itself was lost or timed out during
+                // op_attach, report that error directly instead of attempting
+                // op_create on a closed socket (which would mask it with
+                // 'Connection is closed.').
+                if (cnx._isClosed) {
+                    done(err);
+                    return;
+                }
+
+                cnx.createDatabase(options, done);
             });
         });
 
