@@ -306,6 +306,7 @@ const authOptions = {
     LEGACY_AUTH_SALT : '9z',
     WIRE_CRYPT_DISABLE : 0,
     WIRE_CRYPT_ENABLE : 1,
+    WIRE_CRYPT_REQUIRED : 2,
 };
 
 /*******************/

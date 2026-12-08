@@ -53,6 +53,68 @@ export interface AuxSocketInfo {
     host: string;
 }
 
+export interface ParsedCryptKeys {
+    plugins: string[];
+    ivs: Record<string, Buffer>;
+}
+
+const KNOWN_CRYPT_PLUGINS: Readonly<Record<string, string>> = Object.freeze({
+    chacha64: 'ChaCha64',
+    chacha: 'ChaCha',
+    arc4: 'Arc4',
+});
+
+/**
+ * Parse the server's crypt-keys clumplet buffer (ClumpletWriter::UnTagged:
+ * [tag:u8][len:u8][bytes...]) returned in `op_response.buffer` after
+ * `op_cont_auth` (or in `p_acpt_keys` of `op_accept_data`, #453).
+ *
+ * Clumplet tags (Firebird Remote::sendCryptKeys):
+ *   0 (TAG_KEY_TYPE):        key type name (e.g. "Symmetric")
+ *   1 (TAG_KEY_PLUGINS):     space/comma-separated plugin names
+ *   3 (TAG_PLUGIN_SPECIFIC): "<PluginName>\0<IV bytes...>" (protocol 16+)
+ */
+function parseCryptKeys(keysInput: Buffer | string | undefined): ParsedCryptKeys {
+    const result: ParsedCryptKeys = { plugins: [], ivs: {} };
+    if (!keysInput || !keysInput.length) {
+        return result;
+    }
+    if (typeof keysInput === 'string') {
+        result.plugins = keysInput.split(/[\s,;]+/).filter(Boolean);
+        return result;
+    }
+    if (keysInput[0] >= 0x20) {
+        result.plugins = keysInput.toString('utf8').split(/[\s,;]+/).filter(Boolean);
+        return result;
+    }
+    let pos = 0;
+    let currentKeyType = 'Symmetric';
+    while (pos + 2 <= keysInput.length) {
+        const tag = keysInput[pos++];
+        const len = keysInput[pos++];
+        if (pos + len > keysInput.length) {
+            break;
+        }
+        const val = keysInput.subarray(pos, pos + len);
+        pos += len;
+        if (tag === 0) {
+            currentKeyType = val.toString('utf8');
+        } else if (tag === 1 && currentKeyType === 'Symmetric') {
+            const names = val.toString('utf8').split(/[\s,;]+/).filter(Boolean);
+            for (let i = 0; i < names.length; i++) {
+                result.plugins.push(names[i]);
+            }
+        } else if (tag === 3 && currentKeyType === 'Symmetric') {
+            const nul = val.indexOf(0);
+            if (nul > 0) {
+                const pName = val.subarray(0, nul).toString('utf8').toLowerCase();
+                result.ivs[pName] = Buffer.from(val.subarray(nul + 1));
+            }
+        }
+    }
+    return result;
+}
+
 function parseValueIfJson(value: unknown, options: InternalOptions | null | undefined): unknown {
     if (options && options.jsonAsObject && typeof value === 'string' && (value.startsWith('{') || value.startsWith('['))) {
         try {
@@ -169,6 +231,7 @@ class Connection {
     static parseValueIfJson: typeof parseValueIfJson;
     static describe: typeof describe;
     static doSynchronousLoop: typeof doSynchronousLoop;
+    static parseCryptKeys: typeof parseCryptKeys;
 
     db: Database;
     svc: ServiceManager | undefined;
@@ -899,8 +962,15 @@ class Connection {
                 return;
             }
 
-            // Check for pending accept from op_cond_accept flow
+            // Check for pending accept from op_cond_accept flow: preserve the
+            // crypt-keys clumplet buffer returned in the final op_response
+            // (p_resp_data) to op_cont_auth (#453).
             if (self._pendingAccept) {
+                if (ret && ret.buffer && ret.buffer.length) {
+                    self._pendingAccept.keys = ret.buffer;
+                } else if (ret && ret.keys && ret.keys.length) {
+                    self._pendingAccept.keys = ret.keys;
+                }
                 ret = self._pendingAccept;
                 delete self._pendingAccept;
             }
@@ -912,48 +982,87 @@ class Connection {
                 options.wireCrypt !== Const.WIRE_CRYPT_DISABLE) {
                 var padLen = 40;
                 var keyBuf = Buffer.from(ret.sessionKey.toString(16).padStart(padLen, '0'), 'hex');
+                var parsedKeys = parseCryptKeys(ret.keys);
+                var serverPluginsLower = parsedKeys.plugins.map(function(s: string) { return s.toLowerCase(); });
 
-                var selectedPlugin = 'Arc4';
-                if (ret.keys) {
-                    var serverPlugins = String(ret.keys).split(',').map(function(s: string) { return s.trim().toLowerCase(); });
-                    var preferred = ['chacha64', 'chacha', 'arc4'];
-                    for (var i = 0; i < preferred.length; i++) {
-                        if (serverPlugins.indexOf(preferred[i]) !== -1) {
-                            var mapping: Record<string, string> = {
-                                chacha64: 'ChaCha64',
-                                chacha: 'ChaCha',
-                                arc4: 'Arc4'
-                            };
-                            selectedPlugin = mapping[preferred[i]];
-                            break;
-                        }
-                    }
-                }
-
-                // Send op_crypt BEFORE enabling encryption (op_crypt is sent plaintext)
-                // The server then enables encryption from its side.
-                // After the op_response to op_crypt, both sides are encrypted.
-                self.sendOpCrypt(selectedPlugin);
-
-                if (selectedPlugin === 'Arc4') {
-                    self._socket.enableEncryption(keyBuf, 'Arc4');
-                }
-
-                self._pending.push('crypt');
-                self._queue.push(function(cryptErr?: Error | null, response?: WireResponse) {
-                    if (cryptErr) {
-                        doError(cryptErr, callback);
-                        return;
-                    }
-
-                    if (selectedPlugin !== 'Arc4') {
-                        var iv = response && response.buffer;
-                        if (!iv || (selectedPlugin === 'ChaCha64' && iv.length < 8) || (selectedPlugin === 'ChaCha' && iv.length < 12)) {
-                            var errIv = new Error('Invalid or missing IV for ' + selectedPlugin + ' encryption');
-                            doError(errIv, callback);
+                var explicitPlugin = options.wireCryptPlugin;
+                var candidates: string[];
+                if (explicitPlugin !== undefined && explicitPlugin !== null && explicitPlugin !== '') {
+                    var rawList = Array.isArray(explicitPlugin)
+                        ? explicitPlugin
+                        : String(explicitPlugin).split(/[\s,;]+/);
+                    candidates = rawList.map(function(s: string) { return String(s).trim().toLowerCase(); }).filter(Boolean);
+                    for (var ci = 0; ci < candidates.length; ci++) {
+                        if (!KNOWN_CRYPT_PLUGINS[candidates[ci]]) {
+                            doError(new Error('Unsupported wire encryption plugin: ' + rawList[ci]), callback);
                             return;
                         }
-                        self._socket.enableEncryption(keyBuf, selectedPlugin, iv);
+                    }
+                } else {
+                    candidates = ['chacha64', 'chacha', 'arc4'];
+                }
+
+                var selectedPlugin: string | null = null;
+                var selectedIv: Buffer | undefined;
+
+                for (var i = 0; i < candidates.length; i++) {
+                    var cand = candidates[i];
+                    if (serverPluginsLower.indexOf(cand) === -1) {
+                        continue;
+                    }
+                    if (cand === 'chacha64') {
+                        var iv64 = parsedKeys.ivs.chacha64;
+                        if (!iv64 || iv64.length < 8) {
+                            continue;
+                        }
+                        selectedPlugin = KNOWN_CRYPT_PLUGINS[cand];
+                        selectedIv = iv64;
+                        break;
+                    }
+                    if (cand === 'chacha') {
+                        var iv96 = parsedKeys.ivs.chacha;
+                        if (!iv96 || iv96.length < 12) {
+                            continue;
+                        }
+                        selectedPlugin = KNOWN_CRYPT_PLUGINS[cand];
+                        selectedIv = iv96;
+                        break;
+                    }
+                    selectedPlugin = KNOWN_CRYPT_PLUGINS[cand];
+                    break;
+                }
+
+                if (!selectedPlugin) {
+                    var cryptRequired = options.wireCrypt === Const.WIRE_CRYPT_REQUIRED ||
+                        (explicitPlugin !== undefined && explicitPlugin !== null && explicitPlugin !== '');
+                    if (cryptRequired) {
+                        var offeredDesc = parsedKeys.plugins.length ? parsedKeys.plugins.join(', ') : 'none';
+                        var reqDesc = candidates.map(function(c) { return KNOWN_CRYPT_PLUGINS[c] || c; }).join(', ');
+                        doError(new Error(
+                            'Wire encryption plugin not supported by server (requested: ' + reqDesc +
+                            ', server offered: ' + offeredDesc + ')'
+                        ), callback);
+                        return;
+                    }
+                    if (callback)
+                        callback(undefined, ret);
+                    return;
+                }
+
+                // Send op_crypt in plaintext; the server immediately switches
+                // its stream to the chosen cipher before sending op_response,
+                // so enable encryption right after writing op_crypt.
+                self.sendOpCrypt(selectedPlugin);
+                self._socket.enableEncryption(keyBuf, selectedPlugin, selectedIv);
+
+                self._pending.push('crypt');
+                self._queue.push(function(cryptErr?: Error | null) {
+                    if (cryptErr) {
+                        if (!self.error && cryptErr.message === 'Connection to Firebird server was lost.') {
+                            cryptErr = new Error('Server refused wire encryption plugin ' + selectedPlugin);
+                        }
+                        doError(cryptErr, callback);
+                        return;
                     }
 
                     if (callback)
@@ -3279,8 +3388,10 @@ function decodeResponse(
                     var d = new BlrReader(data.readArray()!);
                     accept.pluginName = data.readString(Const.DEFAULT_ENCODING);
                     var is_authenticated = data.readInt();
-                    var keys = data.readString(Const.DEFAULT_ENCODING); // keys
-                    accept.keys = keys;
+                    var keys = data.readArray(); // keys (clumplet buffer with plugin names + binary ChaCha IVs)
+                    if (keys && keys.length) {
+                        accept.keys = keys;
+                    }
 
                     if (is_authenticated === 0) {
                         if (cnx.options.pluginName && cnx.options.pluginName !== accept.pluginName) {
@@ -3414,7 +3525,10 @@ function decodeResponse(
                 var d = new BlrReader(data.readArray()!);
                 var pluginName = data.readString(Const.DEFAULT_ENCODING);
                 data.readString(Const.DEFAULT_ENCODING); // plist
-                data.readString(Const.DEFAULT_ENCODING); // pkey
+                var pkey = data.readArray(); // pkey
+                if (pkey && pkey.length && cnx._pendingAccept) {
+                    cnx._pendingAccept.keys = pkey;
+                }
 
                 if (process.env.FIREBIRD_DEBUG) {
                     console.log('[fb-debug] auth: op_cont_auth received plugin=%s pendingAccept=%s t=%dms',
@@ -4745,4 +4859,5 @@ Connection.fetch_blob_async = fetch_blob_async;
 Connection.parseValueIfJson = parseValueIfJson;
 Connection.describe = describe;
 Connection.doSynchronousLoop = doSynchronousLoop;
+Connection.parseCryptKeys = parseCryptKeys;
 export = Connection;

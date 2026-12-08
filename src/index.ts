@@ -44,6 +44,7 @@ export const AUTH_PLUGIN_SRP512: string = Const.AUTH_PLUGIN_SRP512;
 
 export const WIRE_CRYPT_DISABLE: number = Const.WIRE_CRYPT_DISABLE;
 export const WIRE_CRYPT_ENABLE: number = Const.WIRE_CRYPT_ENABLE;
+export const WIRE_CRYPT_REQUIRED: number = Const.WIRE_CRYPT_REQUIRED;
 
 /** Decode through JavaScript Number where applicable; unsafe coefficients may lose precision. */
 export const NUMERIC_MODE_LOSSY = Const.NUMERIC_MODE_LOSSY;

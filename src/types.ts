@@ -481,7 +481,14 @@ export interface Options {
      * on remote/high-latency connections (~64x fewer round-trips).
      */
     blobReadChunkSize?: number;
-    wireCrypt?: number; // WIRE_CRYPT_DISABLE or WIRE_CRYPT_ENABLE
+    wireCrypt?: number; // WIRE_CRYPT_DISABLE, WIRE_CRYPT_ENABLE, or WIRE_CRYPT_REQUIRED
+    /**
+     * Preferred symmetric wire-encryption plugin(s), tried in order against
+     * the server's `WireCryptPlugin` list (e.g. `'ChaCha64'`, `'ChaCha'`,
+     * `'Arc4'`, or `['ChaCha64', 'ChaCha', 'Arc4']`). Defaults to
+     * `['ChaCha64', 'ChaCha', 'Arc4']`.
+     */
+    wireCryptPlugin?: string | string[];
     /**
      * Result conversion policy for BIGINT/INT128 and fixed-point
      * NUMERIC/DECIMAL values backed by them.

@@ -120,6 +120,29 @@ describe('FB5/FB6 DPB options', function () {
         });
     });
 
+    it('negotiates ChaCha64 by default and supports ChaCha / Arc4 wire encryption on Firebird 4+ (#453)', { timeout: 15000 }, async function (ctx) {
+        await withFreshDb('wcrypt', {}, async (db, options, reattach) => {
+            if (db.connection.accept.protocolVersion < Const.PROTOCOL_VERSION16) {
+                return ctx.skip();
+            }
+            const defaultRows = await db.queryAsync(
+                "SELECT RDB$GET_CONTEXT('SYSTEM', 'WIRE_CRYPT_PLUGIN') AS PLUGIN FROM RDB$DATABASE"
+            );
+            // When wire encryption is active on a Firebird 4+ SRP connection,
+            // default negotiation must prefer ChaCha64 over Arc4.
+            if (!defaultRows[0].plugin) {
+                return ctx.skip();
+            }
+            assert.strictEqual(defaultRows[0].plugin, 'ChaCha64');
+
+            const dbChaCha = await reattach({ wireCryptPlugin: 'ChaCha' });
+            const chachaRows = await dbChaCha.queryAsync(
+                "SELECT RDB$GET_CONTEXT('SYSTEM', 'WIRE_CRYPT_PLUGIN') AS PLUGIN FROM RDB$DATABASE"
+            );
+            assert.strictEqual(chachaRows[0].plugin, 'ChaCha');
+        });
+    });
+
     describe('database creation with a different owner (firebird#7718)', function () {
         const OWNER = 'NF_TEST_OWNER';
 

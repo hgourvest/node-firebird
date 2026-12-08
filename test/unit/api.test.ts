@@ -23,6 +23,7 @@ describe('public API surface', () => {
     it('exports wire crypt flags', () => {
         expect(Firebird.WIRE_CRYPT_DISABLE).toBe(0);
         expect(Firebird.WIRE_CRYPT_ENABLE).toBe(1);
+        expect(Firebird.WIRE_CRYPT_REQUIRED).toBe(2);
     });
 
     it('exports numeric result modes', () => {

@@ -64,7 +64,7 @@ class ChaChaCipher {
         if (ivlen === 8) {
             iv.copy(opensslIv, 8, 0, 8);
         } else if (ivlen === 16) {
-            const ctr = (iv[12] << 24) + (iv[13] << 16) + (iv[14] << 8) + iv[15];
+            const ctr = iv.readUInt32BE(12);
             opensslIv.writeUInt32LE(ctr, 0);
             iv.copy(opensslIv, 4, 0, 12);
         } else if (ivlen === 12) {
@@ -90,6 +90,7 @@ class ChaChaCipher {
  */
 class Socket {
     static Arc4 = Arc4;
+    static ChaChaCipher = ChaChaCipher;
 
     // The constructor returns a Proxy whose get trap falls through to the
     // underlying net.Socket, so callers can use net.Socket members not
@@ -142,7 +143,7 @@ class Socket {
                     data = this.decryptCipher.transform(data);
                     if (process.env.FIREBIRD_DEBUG) {
                         console.log('[fb-debug] socket.read decrypted: length=%d RX-cipher-offset=%d',
-                            data.length, this.decryptCipher._i);
+                            data.length, this.decryptCipher._i ?? 0);
                         console.log('[fb-debug] socket.read decrypted hex: %s', data.toString('hex'));
                     }
                 }
@@ -208,7 +209,7 @@ class Socket {
             const out = this.encryptCipher.transform(data);
             if (process.env.FIREBIRD_DEBUG) {
                 console.log('[fb-debug] socket.write encrypted: length=%d TX-cipher-offset=%d',
-                    out.length, this.encryptCipher._i);
+                    out.length, this.encryptCipher._i ?? 0);
             }
             this._socket.write(out);
         } else {
