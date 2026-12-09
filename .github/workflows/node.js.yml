@@ -1,44 +1,67 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+# Cancel superseded runs of the same branch / PR so pushes don't queue up.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
 
 jobs:
+  # Node/Firebird-independent checks run once instead of in every matrix cell.
+  typecheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v6
+
+    - uses: actions/setup-node@v6
+      with:
+        node-version: 24
+        cache: npm
+
+    - name: Install (builds via prepare)
+      run: npm ci
+
+    - name: Typecheck
+      run: npm run typecheck
+
   build:
     runs-on: ubuntu-latest
+    # A hung socket must not hold a runner for hours (one PR run took 23h).
+    timeout-minutes: 15
 
     strategy:
       fail-fast: false
-      matrix:        
+      matrix:
         node: [20, 22, 24, 26]
         firebird: [3, 4, 5, '6-snapshot']
 
     steps:
     - uses: actions/checkout@v6
-      with:
-        fetch-depth: 10
 
-    - name: Setup FirebirdSQL ${{ matrix.firebird }} container
+    # Start the server first; it boots while Node is set up and deps install.
+    - name: Start FirebirdSQL ${{ matrix.firebird }} container
       run: |
-        # Create data directory
         sudo mkdir -p /firebird/data
         sudo chmod 755 /firebird/data
-        
-        # Pull Firebird image with retries for transient Docker Hub timeouts
+
         IMAGE=firebirdsql/firebird:${{ matrix.firebird }}
-        PULL_RETRIES=3
-        for i in $(seq 1 $PULL_RETRIES); do
-          if docker pull $IMAGE; then
-            break
-          fi
-          if [ "$i" -eq "$PULL_RETRIES" ]; then
-            echo "ERROR: Failed to pull $IMAGE after $PULL_RETRIES attempts"
-            exit 1
-          fi
-          echo "docker pull failed (attempt $i/$PULL_RETRIES), retrying in 10 seconds..."
+        for i in 1 2 3; do
+          docker pull -q "$IMAGE" && break
+          if [ "$i" -eq 3 ]; then echo "ERROR: failed to pull $IMAGE"; exit 1; fi
+          echo "docker pull failed (attempt $i/3), retrying in 10s..."
           sleep 10
         done
 
-        # Start Firebird container
         docker run -d \
           --name firebird \
           -e FIREBIRD_ROOT_PASSWORD="masterkey" \
@@ -46,72 +69,49 @@ jobs:
           -e FIREBIRD_CONF_AuthServer="Legacy_Auth;Srp;Win_Sspi" \
           -p 3050:3050 \
           -v /firebird/data:/firebird/data \
-          $IMAGE
-        
-        # Wait for Firebird to be ready
-        MAX_RETRIES=30
-        RETRY_INTERVAL=2
-        echo "Waiting for Firebird to start..."
-        FIREBIRD_READY=false
-        for i in $(seq 1 $MAX_RETRIES); do
-          if docker exec firebird /opt/firebird/bin/isql -user SYSDBA -password masterkey -z 2>&1 | grep -q "ISQL Version"; then
-            echo "Firebird is ready!"
-            FIREBIRD_READY=true
-            break
-          fi
-          echo "Waiting... ($i/$MAX_RETRIES)"
-          sleep $RETRY_INTERVAL
-        done
-        
-        if [ "$FIREBIRD_READY" = false ]; then
-          echo "ERROR: Firebird failed to start within the timeout period"
-          docker ps -a
-          docker logs firebird
-          exit 1
-        fi
-        
-        # Verify Firebird is running
-        docker ps -a
-        docker logs firebird
+          "$IMAGE"
 
     - name: Use Node.js ${{ matrix.node }}
-      uses: actions/setup-node@v3
+      uses: actions/setup-node@v6
       with:
         node-version: ${{ matrix.node }}
+        cache: npm
 
+    - name: Install (builds via prepare)
+      run: npm ci
 
-    - name: Build
-      shell: bash
+    - name: Wait for Firebird
       run: |
-        npm ci
-        npm run build
-        npm run typecheck
+        for i in $(seq 1 60); do
+          if docker exec firebird /opt/firebird/bin/isql -user SYSDBA -password masterkey -z 2>&1 | grep -q "ISQL Version"; then
+            echo "Firebird is ready"
+            exit 0
+          fi
+          sleep 1
+        done
+        echo "ERROR: Firebird failed to start"
+        docker ps -a
+        docker logs firebird
+        exit 1
 
-    - name: Test (Linux)      
-      run: |
-        export FIREBIRD_DATA=/firebird/data
-        export FIREBIRD_DEBUG=1
-        npm test
+    # vitest directly: `npm test` would rebuild again through `pretest`.
+    - name: Test
+      env:
+        FIREBIRD_DATA: /firebird/data
+        FIREBIRD_DEBUG: 1
+      run: npx vitest run
 
     - name: Benchmark (Micro + Live Firebird)
-      run: |
-        export FIREBIRD_DATA=/firebird/data
-        npm run bench:live
+      env:
+        FIREBIRD_DATA: /firebird/data
+      run: npm run bench:live
 
     - name: Show Firebird log on failure
       if: failure()
       run: |
-        echo "=========================================="
-        echo "Firebird Server Log (last 100 lines):"
-        echo "=========================================="
+        echo "=== firebird.log (last 100 lines) ==="
         docker exec firebird tail -n 100 /firebird/log/firebird.log || echo "Could not read firebird.log"
-        echo ""
-        echo "=========================================="
-        echo "Docker container status:"
-        echo "=========================================="
+        echo "=== docker ps ==="
         docker ps -a
-        echo ""
-        echo "=========================================="
-        echo "Docker container logs:"
-        echo "=========================================="
+        echo "=== container logs ==="
         docker logs firebird --tail 50
