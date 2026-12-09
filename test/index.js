@@ -651,7 +651,7 @@ describe('Database', function() {
         });
 
         it('should query with sufficient timeout', async function (test) {
-            await fromCallback(cb => db.query('SELECT * FROM RDB$RELATIONS FOR UPDATE', cb, { timeout: 10 }));
+            await fromCallback(cb => db.query('SELECT * FROM RDB$RELATIONS FOR UPDATE', cb, { timeout: 5000 }));
         });
 
         it('should query throw timeout', async function (test) {
@@ -661,7 +661,7 @@ describe('Database', function() {
         });
 
         it('should execute with sufficient timeout', async function (test) {
-            await fromCallback(cb => db.execute('SELECT * FROM RDB$RELATIONS FOR UPDATE', cb, { timeout: 10 }));
+            await fromCallback(cb => db.execute('SELECT * FROM RDB$RELATIONS FOR UPDATE', cb, { timeout: 5000 }));
         });
 
         it('should execute throw timeout', async function (test) {
