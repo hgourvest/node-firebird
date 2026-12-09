@@ -40,6 +40,26 @@ describe('Optional native driver support (node-firebird-driver-native)', () => {
         expect(typeof Firebird.native.pool).toBe('function');
     });
 
+    test('hasNativeDriver() is false when the package loads but libfbclient does not', () => {
+        // firebird-wasm installs node-firebird-driver-native as an optional
+        // dependency, also on machines (CI runners) without a client library
+        const fs = require('node:fs');
+        const { execFileSync } = require('node:child_process');
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-native-'));
+        try {
+            fs.writeFileSync(path.join(dir, 'index.js'),
+                "exports.getDefaultLibraryFilename = () => 'libfbclient.so';\n" +
+                "exports.createNativeClient = () => { throw new Error(\"Cannot load Firebird client library: 'libfbclient.so'.\"); };\n");
+            const out = execFileSync(process.execPath, ['-e',
+                "const F = require(process.argv[1]); console.log(JSON.stringify([F.loadNativeDriver() !== null, F.hasNativeDriver()]));",
+                path.resolve(__dirname, '../lib'),
+            ], { env: { ...process.env, FIREBIRD_NATIVE_DRIVER_PATH: dir } }).toString();
+            expect(JSON.parse(out)).toEqual([true, false]);
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
     const describeIfNative = hasNative ? describe : describe.skip;
 
     describeIfNative('when node-firebird-driver-native is available', () => {
