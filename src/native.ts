@@ -80,8 +80,22 @@ export function loadNativeDriver(): any | null {
  * Returns `true` when `node-firebird-driver-native` (and `libfbclient`) can be loaded.
  */
 export function hasNativeDriver(): boolean {
-    return loadNativeDriver() !== null;
+    if (nativeClientLoadable === undefined) {
+        // The package alone is not enough: it is pulled in as an optional
+        // dependency (e.g. by firebird-wasm) on machines without a Firebird
+        // client library, where every native attach would then fail with
+        // "Cannot load Firebird client library". Load the shared client once
+        // (it is reused by the first native connection) and remember the answer.
+        try {
+            nativeClientLoadable = loadNativeDriver() !== null && Boolean(getNativeClient());
+        } catch {
+            nativeClientLoadable = false;
+        }
+    }
+    return nativeClientLoadable;
 }
+
+let nativeClientLoadable: boolean | undefined;
 
 function requireNativeDriver(): any {
     const mod = loadNativeDriver();
