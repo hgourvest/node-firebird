@@ -2479,7 +2479,7 @@ class Connection {
             var outputBlr = new BlrWriter(32);
     
             if (statement.output && statement.output.length) {
-                CalcBlr(outputBlr, statement.output);
+                CalcBlr(outputBlr, statement.output, true);
                 msg.addBlr(outputBlr);
             } else {
                 msg.addBlr(outputBlr); // empty
@@ -2523,7 +2523,7 @@ class Connection {
     
         msg.addInt(Const.op_fetch);
         msg.addInt(statement.handle);
-        CalcBlr(blr, statement.output);
+        CalcBlr(blr, statement.output, true);
         msg.addBlr(blr);
         msg.addInt(0); // message number
         msg.addInt((typeof count === 'number' ? count : Number(count)) || resolveFetchSize(statement, this.options)); // fetch count
@@ -2572,7 +2572,7 @@ class Connection {
 
         msg.addInt(Const.op_fetch_scroll);
         msg.addInt(statement.handle);
-        CalcBlr(blr, statement.output);
+        CalcBlr(blr, statement.output, true);
         msg.addBlr(blr);
         msg.addInt(0); // message number
         msg.addInt(fetchCount); // fetch count
@@ -4486,12 +4486,23 @@ function buildBatchPb(options: BatchOptions | undefined): Buffer {
     return Buffer.from(parts);
 }
 
-function CalcBlr(blr: BlrWriter, xsqlda: Array<{ calcBlr(blr: BlrWriter): void }>) {
+/**
+ * Message BLR for a parameter list or a statement's output. `output` marks
+ * a message the server sends (fetch / execute2 rows): its BLOB fields are
+ * described as blobs (see SQLVarBlob.calcOutputBlr), input messages keep
+ * the opaque blr_quad the batch and parameter paths rely on.
+ */
+function CalcBlr(blr: BlrWriter, xsqlda: Array<{ calcBlr(blr: BlrWriter): void; calcOutputBlr?(blr: BlrWriter): void }>, output = false) {
     blr.addBytes([Const.blr_version5, Const.blr_begin, Const.blr_message, 0]); // + message number
     blr.addWord(xsqlda.length * 2);
 
     for (var i = 0, length = xsqlda.length; i < length; i++) {
-        xsqlda[i].calcBlr(blr);
+        const item = xsqlda[i];
+        if (output && item.calcOutputBlr) {
+            item.calcOutputBlr(blr);
+        } else {
+            item.calcBlr(blr);
+        }
         blr.addByte(Const.blr_short);
         blr.addByte(0);
     }

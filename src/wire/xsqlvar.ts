@@ -597,6 +597,22 @@ export class SQLVarBlob extends SQLVarQuad {
         blr.addByte(Const.blr_quad);
         blr.addShort(0);
     }
+
+    /**
+     * Output messages describe a BLOB as a blob (blr_blob2: sub_type,
+     * charset), as libfbclient does, not as an opaque blr_quad. Since the
+     * 2026-12 security fix in EXE_receive (FirebirdSQL/firebird 590350762)
+     * the engine only registers the blob ids of dtype_blob output fields
+     * with the transaction: an id received through a blr_quad field (e.g.
+     * a selectable procedure's output blob) then fails op_open_blob with
+     * "Invalid BLOB ID". For BLOB columns the describe scale carries the
+     * character set (0 for binary blobs).
+     */
+    calcOutputBlr(blr: BlrWriter): void {
+        blr.addByte(Const.blr_blob2);
+        blr.addWord(this.subType & 0xFFFF);
+        blr.addWord(this.subType === Const.isc_blob_text ? (this.scale & 0xFFFF) : 0);
+    }
 }
 
 //------------------------------------------------------

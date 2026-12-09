@@ -397,3 +397,25 @@ describe('SQLVar/SQLParam BLR generation', () => {
         expect(blr.buffer.readUInt16LE(1)).toBe(6);
     });
 });
+
+describe('SQLVarBlob message BLR', () => {
+    function blob(subType: number, scale: number): Xsql.SQLVarBlob {
+        return Object.assign(new Xsql.SQLVarBlob(), { type: Const.SQL_BLOB, subType, scale, length: 8, nullable: true });
+    }
+
+    it('describes output BLOB fields as blr_blob2 (sub_type, charset) so the server registers their ids', () => {
+        const blr = new BlrWriter(8);
+        blob(Const.isc_blob_text, 4).calcOutputBlr(blr);
+        expect([...blr.buffer.subarray(0, blr.pos)]).toEqual([Const.blr_blob2, 1, 0, 4, 0]);
+
+        const bin = new BlrWriter(8);
+        blob(0, 0).calcOutputBlr(bin);
+        expect([...bin.buffer.subarray(0, bin.pos)]).toEqual([Const.blr_blob2, 0, 0, 0, 0]);
+    });
+
+    it('keeps input BLOB fields as an opaque blr_quad', () => {
+        const blr = new BlrWriter(8);
+        blob(Const.isc_blob_text, 4).calcBlr(blr);
+        expect([...blr.buffer.subarray(0, blr.pos)]).toEqual([Const.blr_quad, 0]);
+    });
+});
