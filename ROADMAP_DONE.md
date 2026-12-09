@@ -295,6 +295,10 @@ ESM/CJS dual exports (pg ships both since 8.15) and callback-API generics shippe
 
 Open Round 3 items are tracked in [ROADMAP.md](ROADMAP.md#round-3-performance-speed--next-generation-ergonomics).
 
+1. **Incremental Packet Reassembly in Socket `data` Handler** ✅ Implemented
+   - **Was:** a response spanning several TCP chunks was `Buffer.concat`-ed with each new chunk and decoded again from its first byte, so large fetches and BLOB segments cost O(N²), and the `row` event / `nbrowsfetched` fired again for rows decoded by a failed attempt.
+   - **Deliverables:** fetch responses (`op_fetch_response` / `op_sql_response`) suspend at a row boundary and resume there on the next chunk, keeping the rows already decoded, so each row is decoded, emitted and counted once. For every packet, a read past the end of the buffer (an opaque's announced length) gives a lower bound on the bytes still needed: chunks below it are only queued and the buffer is flattened once. Mock benchmark, 16 KB chunks: 10,000-row fetch 360 → 8.5 ms, 8 MB `op_response` 339 → 4.5 ms. Offline tests in `test/mock-server.js` ("Packet reassembly").
+
 6. **Benchmark Suite & Multi-Driver Comparison (`benchmarks/`)** ✅ Implemented
    - **Deliverables:** Zero-dependency benchmark suite (`npm run bench` / `npm run bench:live` / `npm run bench:compare` / `--json`) measuring offline wire serialization (`XdrWriter`/`XdrReader`, `BitSet`, `BlrReader.readSegment`, `DECFLOAT`), `decodeResponse` row decode throughput across modes (`asObject`, array, `lowercase_keys` + `camel`, `nestTables`), large `describe()` parsing (1,500 bind params), `Srp256` handshake proof & `Arc4` cipher throughput, live Firebird server benchmarks (`statementCacheSize` speedup, 1k-row `SELECT`, `executeBatchAsync`, 64 KB `BLOB` round-trip), and head-to-head comparisons against `node-firebird-driver-native` and `node-firebird-driver-wire` ([`benchmarks/COMPARISON.md`](benchmarks/COMPARISON.md)).
 
