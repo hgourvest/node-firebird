@@ -111,14 +111,18 @@ describe('Connection ping() API & client-side request watchdog', function () {
     });
 
     it('socketTimeout watchdog rejects stalled in-flight queries and closes the dead socket', async function () {
-        const db = await Firebird.attachAsync({ ...options, socketTimeout: 200, isPool: true });
+        // Attach and warm up with a generous timeout: on a loaded CI runner
+        // attach (SRP + wire crypt) or the first query can exceed 200ms.
+        const db = await Firebird.attachAsync({ ...options, socketTimeout: 5000, isPool: true });
         try {
             // Normal fast query succeeds and clears the watchdog timer
             const rows = await db.queryAsync('SELECT 42 AS ANSWER FROM RDB$DATABASE');
             assert.strictEqual(Number(rows[0].answer), 42);
             assert.strictEqual(db.connection._watchdogTimer, null);
 
-            // Now blackhole the socket and verify the next request times out deterministically
+            // Tighten the watchdog, blackhole the socket and verify the next
+            // request times out deterministically
+            db.connection._socketTimeout = 200;
             db.connection._socket.write = function () {};
             const emittedErrors = [];
             db.on('error', (e) => emittedErrors.push(e));
