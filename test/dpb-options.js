@@ -120,6 +120,49 @@ describe('FB5/FB6 DPB options', function () {
         });
     });
 
+    it('reads BLOBs sent inline (op_inline_blob) without opening them', { timeout: 20000 }, async function (ctx) {
+        await withFreshDb('ibread', {}, async (db, options, reattach) => {
+            if (db.connection.accept.protocolVersion < Const.PROTOCOL_VERSION19) {
+                return ctx.skip();
+            }
+            const big = 'x'.repeat(40000) + 'END'; // several segments (blobChunkSize)
+            await db.queryAsync('CREATE TABLE IB (ID INT, TXT BLOB SUB_TYPE TEXT, BIN BLOB SUB_TYPE BINARY)');
+            await db.queryAsync("CREATE PROCEDURE IBP RETURNS (B BLOB SUB_TYPE TEXT) AS BEGIN B = 'p1'; SUSPEND; B = 'p2'; SUSPEND; END");
+            for (let i = 1; i <= 20; i++) {
+                await db.queryAsync('INSERT INTO IB VALUES (?, ?, ?)', [i, i === 7 ? big : 'row ' + i, Buffer.from([i, 0, 255])]);
+            }
+
+            const db2 = await reattach({ maxInlineBlobSize: 65535, blobAsText: true, blobChunkSize: 1000 });
+            let opened = 0;
+            const openBlob = db2.connection.openBlob;
+            db2.connection.openBlob = function (...args) {
+                opened++;
+                return openBlob.apply(this, args);
+            };
+
+            // one fetch batch: inline blob packets arrive between its rows
+            const rows = await db2.queryAsync('SELECT * FROM IB ORDER BY ID');
+            assert.strictEqual(rows.length, 20);
+            for (const r of rows) {
+                assert.strictEqual(r.txt, r.id === 7 ? big : 'row ' + r.id);
+                const bin = await new Promise((resolve, reject) => r.bin((err, name, e) => {
+                    if (err) return reject(err);
+                    const chunks = [];
+                    e.on('data', c => chunks.push(c));
+                    e.on('end', () => resolve(Buffer.concat(chunks)));
+                    e.on('error', reject);
+                }));
+                assert.ok(bin.equals(Buffer.from([r.id, 0, 255])));
+            }
+            const proc = await db2.queryAsync('SELECT * FROM IBP');
+            assert.deepStrictEqual(proc.map(r => r.b), ['p1', 'p2']);
+
+            assert.strictEqual(opened, 0, 'inline blobs must not be opened with op_open_blob');
+            // staged data is released with the row that used it
+            assert.strictEqual(db2.connection._inlineBlobs.size, 0);
+        });
+    });
+
     it('negotiates ChaCha64 by default and supports ChaCha / Arc4 wire encryption on Firebird 4+ (#453)', { timeout: 15000 }, async function (ctx) {
         await withFreshDb('wcrypt', {}, async (db, options, reattach) => {
             if (db.connection.accept.protocolVersion < Const.PROTOCOL_VERSION16) {

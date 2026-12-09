@@ -228,6 +228,7 @@ class Connection {
     static decodeResponse: typeof decodeResponse;
     static fetch_blob_async_transaction: typeof fetch_blob_async_transaction;
     static fetch_blob_async: typeof fetch_blob_async;
+    static joinBlobSegments: typeof joinBlobSegments;
     static parseValueIfJson: typeof parseValueIfJson;
     static describe: typeof describe;
     static doSynchronousLoop: typeof doSynchronousLoop;
@@ -3114,17 +3115,7 @@ function decodeResponse(
                 continue;
             }
             if (r === Const.op_inline_blob) {
-                if (process.env.FIREBIRD_DEBUG) {
-                    console.log('[fb-debug] decodeResponse: opcode=op_inline_blob');
-                }
-                var tran_id = data.readInt();
-                var blob_id = data.readQuad();
-                var blob_data = data.readArray();
-                if (!cnx._inlineBlobs) {
-                    cnx._inlineBlobs = new Map();
-                }
-                const cacheKey = `${blob_id.high}:${blob_id.low}`;
-                cnx._inlineBlobs.set(cacheKey, blob_data!);
+                readInlineBlob(data, cnx);
                 r = Const.op_dummy; // Continue loop to read next opcode
             }
         } while (r === Const.op_dummy);
@@ -3312,6 +3303,8 @@ function decodeResponse(
                         const blobMark = arrBlob.length;
                         const rowIndex = frows.length;
                         const frow: any = custom.asObject ? {} : new Array(output.length);
+                        // inline blob data used by this row, released once the row is complete
+                        let inlineUsed: string[] | undefined;
 
                         try {
                             let nullBitSet;
@@ -3340,14 +3333,22 @@ function decodeResponse(
 
                                 if (item.type === Const.SQL_BLOB && value !== null) {
                                     const blobQuad = value as Quad;
+                                    let inline: Buffer | undefined;
+                                    if (cnx._inlineBlobs && cnx._inlineBlobs.size) {
+                                        const inlineKey = blobQuad.high + ':' + blobQuad.low;
+                                        inline = cnx._inlineBlobs.get(inlineKey);
+                                        if (inline) {
+                                            (inlineUsed || (inlineUsed = [])).push(inlineKey);
+                                        }
+                                    }
                                     if (item.subType === Const.isc_blob_text && cnx.options.blobAsText) {
                                         const textBlobFn = fetch_blob_async_transaction(statement, blobQuad, key, rowIndex, item,
-                                            ftables && ftables[column]);
+                                            ftables && ftables[column], inline);
                                         arrBlob.push(textBlobFn);
                                         value = textBlobFn;
                                         pendingTextBlob = true;
                                     } else {
-                                        value = fetch_blob_async(statement, blobQuad, key, rowIndex);
+                                        value = fetch_blob_async(statement, blobQuad, key, rowIndex, inline);
                                     }
                                 }
 
@@ -3369,6 +3370,13 @@ function decodeResponse(
                         // ToDo: emit "row" with blob subtype string decoded
                         // use: frow['fieldBlob'](transaction?).then(({ value }) => console.log(value))
                         // arg "transaction" is optional
+                        if (inlineUsed) {
+                            // kept until the row is complete: a suspended row
+                            // is decoded again on resume and needs them again
+                            for (const k of inlineUsed) {
+                                cnx._inlineBlobs!.delete(k);
+                            }
+                        }
                         statement.connection.db.emit('row', frow, statement.nbrowsfetched, custom.asObject);
                         frows.push(frow);
                         statement.nbrowsfetched++;
@@ -3380,6 +3388,12 @@ function decodeResponse(
                     checkpoint = data.pos;
                     try {
                         op = data.readInt();
+                        // the server sends a row's inline blobs right before
+                        // the row, so they also arrive between the rows of a batch
+                        while (op === Const.op_inline_blob) {
+                            readInlineBlob(data, cnx);
+                            op = data.readInt();
+                        }
                         if (isOpFetch) {
                             if (op === Const.op_response) {
                                 return parseOpResponse(data, {}, cb, textOptions);
@@ -4564,7 +4578,68 @@ function CalcBlr(blr: BlrWriter, xsqlda: Array<{ calcBlr(blr: BlrWriter): void; 
     blr.addByte(Const.blr_eoc);
 }
 
-function fetch_blob_async_transaction(statement: Statement, id: Quad, column: string | number, row: number, meta?: Xsql.SQLVarBase, table?: string): PendingTextBlobResolver {
+/**
+ * Read an op_inline_blob packet (protocol 19+, after its opcode) and stage
+ * its data for the row that follows it. Wire layout (remote/protocol.cpp):
+ *   p_tran_id   : transaction handle
+ *   p_blob_id   : blob id (quad)
+ *   p_blob_info : opaque, the blob's info items (segments, size, type)
+ *   p_blob_data : opaque, the blob as segments, each one a little-endian
+ *                 USHORT length followed by that many bytes
+ * The entry is keyed by blob id: the row decode takes it for the blob value
+ * it belongs to and drops it once that row is complete, so a temporary
+ * blob id reused later (they restart at 0:1) never sees stale data.
+ */
+function readInlineBlob(data: XdrReader, cnx: Connection) {
+    data.readInt(); // p_tran_id
+    const blobId = data.readQuad();
+    data.readArray(); // p_blob_info
+    const segments = data.readArray();
+    if (data.pos > data.buffer.length) {
+        // truncated packet: let the caller wait for the rest
+        throw new RangeError('Packet is not complete');
+    }
+    const blob = joinBlobSegments(segments);
+    if (process.env.FIREBIRD_DEBUG) {
+        console.log('[fb-debug] op_inline_blob: blob=%d:%d bytes=%s', blobId.high, blobId.low,
+            blob ? blob.length : 'malformed');
+    }
+    if (!blob) {
+        // unexpected layout: skip it, the blob is read with op_open_blob instead
+        return;
+    }
+    if (!cnx._inlineBlobs) {
+        cnx._inlineBlobs = new Map();
+    }
+    cnx._inlineBlobs.set(blobId.high + ':' + blobId.low, blob);
+}
+
+/**
+ * Concatenate a segmented blob buffer ([USHORT LE length][bytes]...).
+ * Returns undefined when the buffer is not a whole number of segments.
+ */
+function joinBlobSegments(buffer: Buffer | undefined): Buffer | undefined {
+    if (!buffer || !buffer.length) {
+        return Buffer.alloc(0);
+    }
+    const parts: Buffer[] = [];
+    let pos = 0;
+    while (pos + 2 <= buffer.length) {
+        const len = buffer.readUInt16LE(pos);
+        pos += 2;
+        if (pos + len > buffer.length) {
+            break;
+        }
+        parts.push(buffer.subarray(pos, pos + len));
+        pos += len;
+    }
+    if (pos !== buffer.length) {
+        return undefined;
+    }
+    return parts.length === 1 ? Buffer.from(parts[0]) : Buffer.concat(parts);
+}
+
+function fetch_blob_async_transaction(statement: Statement, id: Quad, column: string | number, row: number, meta?: Xsql.SQLVarBase, table?: string, inline?: Buffer): PendingTextBlobResolver {
     const infoValue: ResolvedTextBlobInfo = { row, column, value: '', meta, table };
     // decode ONCE from the concatenated bytes: per-segment toString() both
     // ignored the connection charset (#301 — cyrillic mojibake) and could
@@ -4572,10 +4647,9 @@ function fetch_blob_async_transaction(statement: Statement, id: Quad, column: st
     const chunks: Buffer[] = [];
 
     return (transactionArg?: Transaction): Promise<ResolvedTextBlobInfo> => {
-        const cacheKey = `${id.high}:${id.low}`;
-        if (statement.connection._inlineBlobs && statement.connection._inlineBlobs.has(cacheKey)) {
-            const data = statement.connection._inlineBlobs.get(cacheKey);
-            infoValue.value = data ? Xsql.decodeConnectionText(statement.connection.options, data) : '';
+        if (inline) {
+            // sent inline with the row (protocol 19+): no op_open_blob round trips
+            infoValue.value = Xsql.decodeConnectionText(statement.connection.options, inline);
             return Promise.resolve(infoValue);
         }
 
@@ -4651,7 +4725,7 @@ function fetch_blob_async_transaction(statement: Statement, id: Quad, column: st
     };
 }
 
-function fetch_blob_async(statement: Statement, id: Quad, name: string | number, row: number) {
+function fetch_blob_async(statement: Statement, id: Quad, name: string | number, row: number, inline?: Buffer) {
     const cbTransaction = (transaction: Transaction, close: boolean, callback: BlobFetchCallback) => {
         statement.connection._pending.push('openBlob');
         statement.connection.openBlob(id, transaction, (err?: Error | null, blob?: WireResponse) => {
@@ -4719,9 +4793,9 @@ function fetch_blob_async(statement: Statement, id: Quad, name: string | number,
         const singleTransaction = callback === undefined;
         const actualCallback: BlobFetchCallback = singleTransaction ? (transaction as BlobFetchCallback) : callback;
 
-        const cacheKey = `${id.high}:${id.low}`;
-        if (statement.connection._inlineBlobs && statement.connection._inlineBlobs.has(cacheKey)) {
-            const data = statement.connection._inlineBlobs.get(cacheKey);
+        if (inline) {
+            // sent inline with the row (protocol 19+): no op_open_blob round trips
+            const data = inline;
             const e: PipeableBlobEmitter = Object.assign(new Events.EventEmitter(), {
                 pipe: (stream: NodeJS.WritableStream) => {
                     e.on('data', (chunk: Buffer) => {
@@ -4922,6 +4996,7 @@ function parseDbCryptConfig(config: string | null | undefined): Buffer {
 Connection.decodeResponse = decodeResponse;
 Connection.fetch_blob_async_transaction = fetch_blob_async_transaction;
 Connection.fetch_blob_async = fetch_blob_async;
+Connection.joinBlobSegments = joinBlobSegments;
 Connection.parseValueIfJson = parseValueIfJson;
 Connection.describe = describe;
 Connection.doSynchronousLoop = doSynchronousLoop;
