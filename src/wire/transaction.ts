@@ -312,6 +312,9 @@ class Transaction {
 
                 switch (statement.type) {
                     case Const.isc_info_sql_stmt_select:
+                    // SELECT ... FOR UPDATE [WITH LOCK] is reported as its own
+                    // statement type but returns a cursor exactly like SELECT
+                    case Const.isc_info_sql_stmt_select_for_upd:
                         statement.fetchAll(self, function(err: any, r: any) {
                             if (err) {
                                 dropError(err);
