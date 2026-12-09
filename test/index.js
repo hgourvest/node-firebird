@@ -285,9 +285,16 @@ describe('Firebird Database Events (POST_EVENT)', function () {
     });
 
     it('should receive a post_event notification when the database fires an event', async function () {
-        const evtmgr = await fromCallback(cb => db.attachEvent(cb));
+        const eventDb = await fromCallback(cb => Firebird.attach(config, cb));
         const fireDb = await fromCallback(cb => Firebird.attach(config, cb));
+        let evtmgr;
+        let timer;
         try {
+            evtmgr = await fromCallback(cb => eventDb.attachEvent(cb));
+            let rejectEvent;
+            const eventError = new Promise((_, reject) => { rejectEvent = reject; });
+            evtmgr.on('error', rejectEvent);
+
             await fromCallback(cb => evtmgr.registerEvent(['TRG_TEST_EVENTS'], cb));
 
             const eventPromise = new Promise((resolve, reject) => {
@@ -302,21 +309,33 @@ describe('Firebird Database Events (POST_EVENT)', function () {
                 });
             });
             const timeoutPromise = new Promise((_, reject) => {
-                setTimeout(() => reject(new Error('Timed out waiting for post_event notification')), 5000);
+                timer = setTimeout(() => reject(new Error('Timed out waiting for post_event notification')), 5000);
             });
 
             const uniqueId = nextTestEventId++;
             await fromCallback(cb => fireDb.query('INSERT INTO TEST_EVENTS (ID, NAME) VALUES (?, ?)', [uniqueId, 'xpto'], cb));
 
-            await Promise.race([eventPromise, timeoutPromise]);
+            await Promise.race([eventPromise, eventError, timeoutPromise]);
         } finally {
+            clearTimeout(timer);
             let cleanupError;
             try {
                 await fromCallback(cb => fireDb.detach(cb));
             } catch (err) {
                 cleanupError = err;
             }
-            await fromCallback(cb => evtmgr.close(cb));
+            if (evtmgr) {
+                try {
+                    await fromCallback(cb => evtmgr.close(cb));
+                } catch (err) {
+                    cleanupError = cleanupError || err;
+                }
+            }
+            try {
+                await fromCallback(cb => eventDb.detach(cb));
+            } catch (err) {
+                cleanupError = cleanupError || err;
+            }
             if (cleanupError) {
                 throw cleanupError;
             }

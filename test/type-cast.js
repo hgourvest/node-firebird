@@ -1,4 +1,5 @@
 const Firebird = require('../lib');
+const Const = require('../lib/wire/const');
 const Config = require('./config');
 
 const assert = require('assert');
@@ -205,13 +206,24 @@ describe('typeCast hook', function () {
                 [2, '2024-03-10', '02:30:00.0007', '2024-03-10 02:30:00.0007']
             );
 
-            await db.executeBatchAsync(
-                'INSERT INTO ts_gap_test (id, d, tm, ts) VALUES (?, ?, ?, ?)',
-                [
-                    [3, '2024-06-01', '12:34:56.7890', '2024-06-01 12:34:56.7890'],
-                    [4, '2024-06-01', '12:34:56.7894', '2024-06-01 12:34:56.7894'],
-                ]
-            );
+            const extraRows = [
+                [3, '2024-06-01', '12:34:56.7890', '2024-06-01 12:34:56.7890'],
+                [4, '2024-06-01', '12:34:56.7894', '2024-06-01 12:34:56.7894'],
+            ];
+            if (db.connection.accept.protocolVersion >= Const.PROTOCOL_VERSION16) {
+                await db.executeBatchAsync(
+                    'INSERT INTO ts_gap_test (id, d, tm, ts) VALUES (?, ?, ?, ?)',
+                    extraRows
+                );
+            } else {
+                // No batch API before Firebird 4 (protocol < 16)
+                for (const row of extraRows) {
+                    await db.queryAsync(
+                        'INSERT INTO ts_gap_test (id, d, tm, ts) VALUES (?, ?, ?, ?)',
+                        row
+                    );
+                }
+            }
 
             const dsDb = await Firebird.attachAsync(Config.extends(config, {
                 typeCast: undefined,
