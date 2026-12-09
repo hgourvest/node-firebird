@@ -463,7 +463,11 @@ function transformKey(rawKey: string, lowercaseKeys: boolean, transformFn?: (k: 
 function shapeRows(result: any, asObject: boolean, options: any, queryOptions?: QueryOptions): any[] {
     const fields: any[] = result.fields || [];
     const rawRows: any[][] = result.rows || [];
-    const converters = buildConverters(fields, options);
+    // per-query dateStrings overrides the connection option, as on the wire backend
+    const converters = buildConverters(fields,
+        queryOptions && queryOptions.dateStrings !== undefined
+            ? { ...options, dateStrings: queryOptions.dateStrings }
+            : options);
     const lowercaseKeys = Boolean(options && options.lowercase_keys);
     const transformFn = resolveKeyTransform(queryOptions, options);
     const keys = fields.map((f) => transformKey(f.name, lowercaseKeys, transformFn));
@@ -646,10 +650,18 @@ async function runStatement(
 
     try {
         if ((kind === 'dml' && !hasReturning(sql)) || kind === 'other') {
-            const res = await executor.exec(sql, values);
+            // node-firebird runs exactly one statement per call. The database
+            // level exec() of firebird-wasm treats its text as a script and
+            // splits it at ';', which cuts a PSQL body (CREATE PROCEDURE /
+            // TRIGGER / FUNCTION ... BEGIN ...; END) in two. A transaction's
+            // exec() runs the text as one statement, so autocommitted writes
+            // go through a one-statement transaction instead.
+            const res = executor === db._fb()
+                ? await executor.transaction((tx: any) => tx.exec(sql, values))
+                : await executor.exec(sql, values);
             const affected = Array.isArray(res)
                 ? res.reduce((n: number, r: any) => n + (r && r.affectedRows ? r.affectedRows : 0), 0)
-                : 0;
+                : (res && res.affectedRows) || 0;
             if (kind === 'other') db._paramTypes().clear(); // DDL may change parameter types
             const value = withMeta
                 ? { rows: [], fields: [], affectedRows: affected, warnings: [] }

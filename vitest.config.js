@@ -55,7 +55,8 @@ module.exports = defineConfig({
             'test/collations.js',
             'test/ping-watchdog.js',
             'test/native.js',
-            'test/wasm.js'
+            'test/wasm.js',
+            'test/api-backends.js'
         ],
     },
 });

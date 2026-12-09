@@ -71,6 +71,32 @@ jobs:
           -v /firebird/data:/firebird/data \
           "$IMAGE"
 
+    # The native backend (node-firebird-driver-native, an optional dependency
+    # of firebird-wasm) needs libfbclient. Every cell uses the Firebird 5
+    # client: it talks to Firebird 3-6 servers and needs only libtommath.so.1,
+    # unlike the 3.0/4.0 clients (libtommath.so.0, libncurses5) that Ubuntu
+    # 24.04 runners do not ship. LD_LIBRARY_PATH makes it the libfbclient.so
+    # the native package loads; FIREBIRD points it at firebird.msg/plugins.
+    - name: Install Firebird client library (native backend)
+      run: |
+        FBCLIENT="$RUNNER_TEMP/fbclient"
+        mkdir -p "$FBCLIENT/lib"
+        for i in 1 2 3; do
+          docker pull -q firebirdsql/firebird:5 && break
+          if [ "$i" -eq 3 ]; then echo "ERROR: failed to pull firebirdsql/firebird:5"; exit 1; fi
+          sleep 10
+        done
+        docker create --name fbclient firebirdsql/firebird:5 >/dev/null
+        docker cp -L fbclient:/opt/firebird/lib/libfbclient.so.2 "$FBCLIENT/lib/"
+        docker cp -L fbclient:/opt/firebird/lib/libtomcrypt.so.1 "$FBCLIENT/lib/"
+        docker cp -L fbclient:/lib/x86_64-linux-gnu/libtommath.so.1 "$FBCLIENT/lib/"
+        docker cp -L fbclient:/opt/firebird/firebird.msg "$FBCLIENT/"
+        docker cp -L fbclient:/opt/firebird/plugins "$FBCLIENT/"
+        docker rm fbclient >/dev/null
+        ln -sf libfbclient.so.2 "$FBCLIENT/lib/libfbclient.so"
+        echo "LD_LIBRARY_PATH=$FBCLIENT/lib" >> "$GITHUB_ENV"
+        echo "FIREBIRD=$FBCLIENT" >> "$GITHUB_ENV"
+
     - name: Use Node.js ${{ matrix.node }}
       uses: actions/setup-node@v6
       with:
@@ -99,6 +125,9 @@ jobs:
       env:
         FIREBIRD_DATA: /firebird/data
         FIREBIRD_DEBUG: 1
+        # test/api-backends.js runs the same API scenarios on every backend;
+        # a backend that fails to load fails the run instead of being skipped
+        FIREBIRD_REQUIRE_BACKENDS: native,wasm
       run: npx vitest run
 
     - name: Benchmark (Micro + Live Firebird)

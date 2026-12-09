@@ -2361,7 +2361,15 @@ class Connection {
                             } else {
                                 switch (typeof value) {
                                     case 'bigint':
-                                        ret[i] = new Xsql.SQLParamInt128(value);
+                                        // blr_int128 exists from protocol 16 (Firebird 4):
+                                        // an older server drops the connection on it
+                                        if (self.accept.protocolVersion >= Const.PROTOCOL_VERSION16) {
+                                            ret[i] = new Xsql.SQLParamInt128(value);
+                                        } else if (value >= INT64_MIN && value <= INT64_MAX) {
+                                            ret[i] = new Xsql.SQLParamInt64(value);
+                                        } else {
+                                            ret[i] = textParam(self.options, value.toString());
+                                        }
                                         break;
                                     case 'number':
                                         if (value % 1 === 0) {
@@ -3855,6 +3863,8 @@ function decodeResponse(
 }
 
 const EMPTY_STATUS_BUFFER = Buffer.alloc(0);
+const INT64_MIN = -(2n ** 63n);
+const INT64_MAX = 2n ** 63n - 1n;
 
 /**
  * Decode an XDR string item from a Firebird status vector using the
