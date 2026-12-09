@@ -565,14 +565,41 @@ class Connection {
             invokeConnectCallback();
         });
     
+        // Packet reassembly (roadmap A1). When a response runs past the end
+        // of the received bytes, the unconsumed tail is kept on self._xdr
+        // together with a lower bound on the bytes the packet still needs
+        // (a length-prefixed opaque announces its full size). Chunks arriving
+        // below that bound are only queued, and the buffer is flattened once
+        // when it is reached, instead of a Buffer.concat and a fresh decode
+        // attempt on every TCP chunk (O(N^2) for large BLOB segments). Fetch
+        // responses additionally resume at the row they stopped at (see
+        // decodeResponse), so the kept tail is at most one row long.
+        var pendingChunks: Buffer[] = [];
+        var pendingBytes = 0;
+        var pendingNeed = 0;
+
         self._socket.on('data', function (data: Buffer) {
             var xdr: XdrReader;
-            var hadSavedBuffer = Boolean(self._xdr);
-    
-            if (!self._xdr) {
+            var saved = self._xdr;
+            var hadSavedBuffer = Boolean(saved);
+
+            if (!saved) {
                 xdr = new XdrReader(data);
             } else {
-                xdr = new XdrReader(Buffer.concat([self._xdr.buffer, data], self._xdr.buffer.length + data.length));
+                pendingChunks.push(data);
+                pendingBytes += data.length;
+                if (saved.buffer.length + pendingBytes < pendingNeed) {
+                    self._refreshWatchdog();
+                    return;
+                }
+                pendingChunks.unshift(saved.buffer);
+                saved.buffer = Buffer.concat(pendingChunks, saved.buffer.length + pendingBytes);
+                saved.pos = 0;
+                pendingChunks = [];
+                pendingBytes = 0;
+                pendingNeed = 0;
+                // keep the reader: a suspended fetch decode resumes from it
+                xdr = saved;
                 delete (self._xdr);
             }
 
@@ -588,16 +615,24 @@ class Connection {
                 decodeResponse(xdr, cb, self, self._lowercase_keys, function (err, obj) {
     
                     if (err) {
+                        // A suspended fetch decode keeps only the bytes from its
+                        // row checkpoint on; any other packet restarts at its
+                        // opcode. A read that ran past the end of the buffer
+                        // (an opaque's announced length) tells how many bytes
+                        // the packet needs at least before a retry can succeed.
+                        var cut = xdr.fcheckpoint !== undefined ? xdr.fcheckpoint : pos;
+                        pendingNeed = Math.max(xdr.pos, xdr.buffer.length + 1) - cut;
+
                         if (err instanceof RangeError) {
                             // Genuinely incomplete packet – buffer the remaining bytes
                             // and wait for the next 'data' event to reassemble.
-                            xdr.buffer = xdr.buffer.slice(pos);
+                            xdr.buffer = xdr.buffer.subarray(cut);
                             xdr.pos = 0;
                             self._xdr = xdr;
 
                             if (process.env.FIREBIRD_DEBUG) {
-                                console.log('[fb-debug] incomplete packet: saved %d bytes at pos=%d queue=%d',
-                                    xdr.buffer.length, pos, self._queue.length);
+                                console.log('[fb-debug] incomplete packet: saved %d bytes at pos=%d need=%d resume=%s queue=%d',
+                                    xdr.buffer.length, cut, pendingNeed, xdr.fresume || '-', self._queue.length);
                             }
 
                             // Restore lazy_count to its value before this (failed)
@@ -618,7 +653,7 @@ class Connection {
                             if (process.env.FIREBIRD_DEBUG) {
                                 console.warn(`[fb-debug] unhandled protocol error: ${err.message} pos=${pos} bytes=${xdr.buffer.length} queue=${self._queue.length}`);
                             }
-                            xdr.buffer = xdr.buffer.slice(pos);
+                            xdr.buffer = xdr.buffer.subarray(cut);
                             xdr.pos = 0;
                             self._xdr = xdr;
                         }
@@ -3186,169 +3221,186 @@ function decodeResponse(
                 return cb(null, { batchCompletion: completion });
             }
             case Const.op_fetch_response:
-            case Const.op_sql_response:
+            case Const.op_sql_response: {
                 // fetch/sql_response entries always carry their statement
                 var statement = callback!.statement!;
                 var output = statement.output;
                 var custom = statement.options || {};
                 var isOpFetch = r === Const.op_fetch_response;
-                var _xdrpos;
                 statement.nbrowsfetched = statement.nbrowsfetched || 0;
 
-                // The f* decode state is only meaningful within a single
-                // decode call: incomplete packets are re-decoded from scratch
-                // on a fresh XdrReader (see the 'data' handler). State left by
-                // an earlier packet in the same data event (e.g. fstatus=100 /
-                // fcount=0 from a completed fetch) would make this decode
-                // consume just the opcode and desync every later response.
-                delete data.fstatus;
-                delete data.fcount;
-                delete data.fcolumn;
-                delete data.frow;
-                delete data.frows;
-                delete data.fcols;
-                delete data.ftables;
+                // Resumable decode (roadmap A1). A fetch response for a large
+                // batch spans many TCP chunks. When the buffer runs out mid-row,
+                // the decode suspends at the start of that row (or of the
+                // header that follows a complete row): the rows decoded so far
+                // stay on the reader, and the 'data' handler keeps only the
+                // bytes from that checkpoint on. The next chunk resumes there
+                // instead of re-decoding (and re-copying) the whole packet, so
+                // each row is decoded, emitted and counted exactly once.
+                var resume = data.fresume;
+                var arrBlob: PendingTextBlobResolver[];
+                var sqlResponseTrailerPending = false;
 
-                if (isOpFetch && data.fop) { // could be set when a packet is not complete
-                    data.readBuffer(68); // ??
-                    op = data.readInt(); // ??
-                    data.fop = false;
-                    if (op === Const.op_response) {
-                        return parseOpResponse(data, {}, cb, textOptions);
+                if (resume) {
+                    arrBlob = data.farrblob!;
+                } else {
+                    // Decode state left by an earlier packet in the same data
+                    // event (e.g. fstatus=100 / fcount=0 from a completed
+                    // fetch) must not leak into this one (issue #341).
+                    delete data.fcols;
+                    delete data.ftables;
+                    arrBlob = [];
+                    data.fstatus = isOpFetch ? data.readInt() : 0;
+                    data.fcount = data.readInt();
+                    data.frows = [];
+
+                    if (custom.asObject) {
+                        const nest = Xsql.resolveNestTables(custom, cnx.options);
+                        const transform = Xsql.resolveKeyTransform(custom, cnx.options);
+                        const columnKeys = Xsql.computeColumnKeys(output, nest, lowercase_keys, transform);
+                        data.fcols = columnKeys.map((k) => k.key);
+                        if (nest === true) {
+                            // computeColumnKeys always sets table when nesting
+                            data.ftables = columnKeys.map((k) => k.table!);
+                        }
                     }
+
+                    // op_sql_response (op_execute2) is always followed by an
+                    // op_response carrying the execute status vector. The row
+                    // loop below consumes it after the last row, but with zero
+                    // rows (e.g. INSERT ... RETURNING failing on a constraint)
+                    // it stays in the buffer, shifting every later response to
+                    // the wrong callback and poisoning the connection (#341).
+                    sqlResponseTrailerPending = !isOpFetch && !data.fcount;
                 }
+                data.fresume = undefined;
+                data.fcheckpoint = undefined;
+                data.farrblob = undefined;
 
-                if (!isOpFetch) {
-                    data.fstatus = 0;
-                }
-
-                data.fstatus = data.fstatus !== undefined ? data.fstatus : data.readInt();
-                data.fcount = data.fcount !== undefined ? data.fcount : data.readInt();
-                data.fcolumn = data.fcolumn || 0;
-                data.frow = data.frow || (custom.asObject ? {} : new Array(output.length));
-                data.frows = data.frows || [];
-
-                if (custom.asObject && !data.fcols) {
-                    const nest = Xsql.resolveNestTables(custom, cnx.options);
-                    const transform = Xsql.resolveKeyTransform(custom, cnx.options);
-                    const columnKeys = Xsql.computeColumnKeys(output, nest, lowercase_keys, transform);
-                    data.fcols = columnKeys.map((k) => k.key);
-                    if (nest === true) {
-                        // computeColumnKeys always sets table when nesting
-                        data.ftables = columnKeys.map((k) => k.table!);
-                    }
-                }
-
-                const arrBlob: PendingTextBlobResolver[] = [];
+                const frows = data.frows!;
+                const fcols = data.fcols;
+                const ftables = data.ftables;
                 const lowerV13 = statement.connection.accept.protocolVersion <  Const.PROTOCOL_VERSION13;
+                const nullBitsLen = (output.length + 7) >>> 3;
                 const decodeOptions = custom.dateStrings !== undefined
                     ? Object.assign({}, cnx.options, { dateStrings: custom.dateStrings })
                     : cnx.options;
 
-                // op_sql_response (op_execute2) is always followed by an
-                // op_response carrying the execute status vector. The row loop
-                // below consumes it after the last row, but with zero rows
-                // (e.g. INSERT ... RETURNING failing on a constraint) it stays
-                // in the buffer, shifting every later response to the wrong
-                // callback and poisoning the connection (issue #341).
-                var sqlResponseTrailerPending = !isOpFetch && !data.fcount;
+                // Park the decode at `at` and report an incomplete packet. The
+                // blob resolvers pushed by a partially decoded row are dropped:
+                // the row is decoded again, whole, on resume.
+                const suspend = function (at: number, phase: 'row' | 'trailer', blobMark: number) {
+                    arrBlob.length = blobMark;
+                    data.pos = at;
+                    data.r = r;
+                    data.fresume = phase;
+                    data.fcheckpoint = at;
+                    data.farrblob = arrBlob;
+                    return cb(new RangeError('Packet is not complete'));
+                };
 
-                while (data.fcount && (data.fstatus !== 100)) {
-                    let nullBitSet;
-                    if (!lowerV13) {
-                        const nullBitsLen = Math.floor((output.length + 7) / 8);
-                        nullBitSet = new BitSet(data.readBuffer(nullBitsLen, false)!);
-                        data.readBuffer((4 - nullBitsLen) & 3, false); // Skip padding
-                    }
+                var phase = resume || 'row';
+                var checkpoint: number;
 
-                    for (let length = output.length; data.fcolumn < length; data.fcolumn++) {
-                        item = output[data.fcolumn];
-
-                        if (!lowerV13 && nullBitSet!.get(data.fcolumn)) {
-                            const nullKey = custom.asObject ? data.fcols![data.fcolumn!] : data.fcolumn;
-                            // ftables is only set when nestTables === true, so
-                            // the default path writes straight into the row
-                            (data.ftables ? Xsql.nestCell(data.frow, data.ftables[data.fcolumn!]) : data.frow)[nullKey] =
-                                applyTypeCast(cnx.options, item, null);
-
-                            continue;
+                while (true) {
+                    if (phase === 'row') {
+                        if (!data.fcount || data.fstatus === 100) {
+                            break;
                         }
+
+                        checkpoint = data.pos;
+                        const blobMark = arrBlob.length;
+                        const rowIndex = frows.length;
+                        const frow: any = custom.asObject ? {} : new Array(output.length);
 
                         try {
-                            _xdrpos = data.pos;
-                            const key = custom.asObject ? data.fcols![data.fcolumn!] : data.fcolumn;
-                            const row = data.frows.length;
-                            let value: unknown = item.decode(data, lowerV13, decodeOptions);
-                            // text blobs resolved by blobAsText run through the
-                            // typeCast hook once the text arrives (see fetchAll),
-                            // not here where the value is still a pending fetch
-                            let pendingTextBlob = false;
-
-                            if (item.type === Const.SQL_BLOB && value !== null) {
-                                const blobQuad = value as Quad;
-                                if (item.subType === Const.isc_blob_text && cnx.options.blobAsText) {
-                                    const textBlobFn = fetch_blob_async_transaction(statement, blobQuad, key, row, item,
-                                        data.ftables && data.ftables[data.fcolumn!]);
-                                    arrBlob.push(textBlobFn);
-                                    value = textBlobFn;
-                                    pendingTextBlob = true;
-                                } else {
-                                    value = fetch_blob_async(statement, blobQuad, key, row);
-                                }
+                            let nullBitSet;
+                            if (!lowerV13) {
+                                nullBitSet = new BitSet(data.readBuffer(nullBitsLen, false)!);
+                                data.readBuffer((4 - nullBitsLen) & 3, false); // Skip padding
                             }
 
-                            (data.ftables ? Xsql.nestCell(data.frow, data.ftables[data.fcolumn!]) : data.frow)[key] = pendingTextBlob
-                                ? value
-                                : applyTypeCast(cnx.options, item, parseValueIfJson(value, cnx.options));
+                            for (let column = 0, length = output.length; column < length; column++) {
+                                item = output[column];
+                                const key = custom.asObject ? fcols![column] : column;
+
+                                if (!lowerV13 && nullBitSet!.get(column)) {
+                                    // ftables is only set when nestTables === true, so
+                                    // the default path writes straight into the row
+                                    (ftables ? Xsql.nestCell(frow, ftables[column]) : frow)[key] =
+                                        applyTypeCast(cnx.options, item, null);
+                                    continue;
+                                }
+
+                                let value: unknown = item.decode(data, lowerV13, decodeOptions);
+                                // text blobs resolved by blobAsText run through the
+                                // typeCast hook once the text arrives (see fetchAll),
+                                // not here where the value is still a pending fetch
+                                let pendingTextBlob = false;
+
+                                if (item.type === Const.SQL_BLOB && value !== null) {
+                                    const blobQuad = value as Quad;
+                                    if (item.subType === Const.isc_blob_text && cnx.options.blobAsText) {
+                                        const textBlobFn = fetch_blob_async_transaction(statement, blobQuad, key, rowIndex, item,
+                                            ftables && ftables[column]);
+                                        arrBlob.push(textBlobFn);
+                                        value = textBlobFn;
+                                        pendingTextBlob = true;
+                                    } else {
+                                        value = fetch_blob_async(statement, blobQuad, key, rowIndex);
+                                    }
+                                }
+
+                                (ftables ? Xsql.nestCell(frow, ftables[column]) : frow)[key] = pendingTextBlob
+                                    ? value
+                                    : applyTypeCast(cnx.options, item, parseValueIfJson(value, cnx.options));
+                            }
                         } catch (e) {
-                            // uncomplete packet read
-                            data.pos = _xdrpos!;
-                            data.r = r;
-                            return cb(new Error('Packet is not complete'));
+                            // incomplete packet read
+                            return suspend(checkpoint, 'row', blobMark);
                         }
 
+                        // Opaque reads (VARCHAR, arrays) slice silently past the
+                        // end of a short buffer: a row that ran over it is truncated.
+                        if (data.pos > data.buffer.length) {
+                            return suspend(checkpoint, 'row', blobMark);
+                        }
+
+                        // ToDo: emit "row" with blob subtype string decoded
+                        // use: frow['fieldBlob'](transaction?).then(({ value }) => console.log(value))
+                        // arg "transaction" is optional
+                        statement.connection.db.emit('row', frow, statement.nbrowsfetched, custom.asObject);
+                        frows.push(frow);
+                        statement.nbrowsfetched++;
+                        phase = 'trailer';
                     }
 
-                    data.fcolumn = 0;
-                    // ToDo: emit "row" with blob subtype string decoded
-                    // use: data.frow['fieldBlob'](transaction?).then(({ value }) => console.log(value))
-                    // arg "transaction" is optional
-                    statement.connection.db.emit('row', data.frow, statement.nbrowsfetched, custom.asObject);
-                    data.frows.push(data.frow);
-                    data.frow = custom.asObject ? {} : new Array(output.length);
-
+                    // the header after a row: the next row's status and count
+                    // (op_fetch_response), or the execute status (op_sql_response)
+                    checkpoint = data.pos;
                     try {
-                        _xdrpos = data.pos;
+                        op = data.readInt();
                         if (isOpFetch) {
-                            delete data.fstatus;
-                            delete data.fcount;
-                            op = data.readInt(); // ??
                             if (op === Const.op_response) {
                                 return parseOpResponse(data, {}, cb, textOptions);
                             }
-                            data.fstatus = data.readInt();
+                            const fstatus = data.readInt();
                             data.fcount = data.readInt();
+                            data.fstatus = fstatus;
                         } else {
-                            data.fcount--;
-                            if (r === Const.op_sql_response) {
-                                op = data.readInt();
-                                if (op === Const.op_response) {
-                                    parseOpResponse(data, {}, undefined, textOptions);
-                                }
+                            if (op === Const.op_response) {
+                                parseOpResponse(data, {}, undefined, textOptions);
                             }
+                            data.fcount!--;
                         }
                     } catch (e) {
                         if (delivered) {
                             // thrown by cb above (trailing op_response), not a short read
                             throw e;
                         }
-                        if (_xdrpos === data.pos) {
-                            data.fop = true;
-                        }
-                        data.r = r;
-                        return cb(new Error("Packet is not complete"));
+                        return suspend(checkpoint, 'trailer', arrBlob.length);
                     }
-                    statement.nbrowsfetched++;
+                    phase = 'row';
                 }
 
                 if (sqlResponseTrailerPending) {
@@ -3363,8 +3415,9 @@ function decodeResponse(
                 }
 
                 // ToDo: emit "result" with blob subtype string decoded
-                statement.connection.db.emit('result', data.frows, arrBlob);
-                return cb(null, {data: data.frows, fetched: Boolean(!isOpFetch || data.fstatus === 100), arrBlob});
+                statement.connection.db.emit('result', frows, arrBlob);
+                return cb(null, {data: frows, fetched: Boolean(!isOpFetch || data.fstatus === 100), arrBlob});
+            }
             case Const.op_accept:
             case Const.op_cond_accept:
             case Const.op_accept_data:

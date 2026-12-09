@@ -17,15 +17,11 @@ This document lists the **open** development work for `node-firebird`. Everythin
 
 ## Round 3: Performance, Speed & Next-Generation Ergonomics
 
-Round 3 focuses on **wire-protocol throughput**, **reducing GC/allocation pressure in hot paths**, and **modern JavaScript/TypeScript ergonomics**. Completed Round 3 items (#6 benchmark suite, #10 diagnostics channel, #11 `ping()` + watchdog, #12 wire-core strict typing, #13 native driver, #14 WebAssembly engine) are in [ROADMAP_DONE.md](ROADMAP_DONE.md#7-round-3-performance-speed--next-generation-ergonomics-completed-items). The numbering below is kept so links and references stay stable.
+Round 3 focuses on **wire-protocol throughput**, **reducing GC/allocation pressure in hot paths**, and **modern JavaScript/TypeScript ergonomics**. Completed Round 3 items (#1 packet reassembly, #6 benchmark suite, #10 diagnostics channel, #11 `ping()` + watchdog, #12 wire-core strict typing, #13 native driver, #14 WebAssembly engine) are in [ROADMAP_DONE.md](ROADMAP_DONE.md#7-round-3-performance-speed--next-generation-ergonomics-completed-items). The numbering below is kept so links and references stay stable.
 
 Use the benchmark suite (`npm run bench` / `bench:live` / `bench:compare`) to measure each performance item before and after the change.
 
 ### A. Speed & Wire-Protocol Performance
-
-1. **Zero-Copy / Incremental Packet Reassembly in Socket `data` Handler**
-   - **Bottleneck:** When a large server response (`op_fetch_response` or `op_get_segment`) spans multiple TCP segments, `src/wire/connection.ts` runs `Buffer.concat([self._xdr.buffer, data])` and re-decodes the packet from the beginning on every arriving TCP chunk (O(N²) copying and re-parsing for large result sets).
-   - **Deliverables:** Preserve decoded row state across TCP chunk boundaries or accumulate chunk lists and flatten once, eliminating repeated buffer concatenation and redundant row re-decoding.
 
 2. **Buffer-Backed Null Bitmaps (Eliminate Per-Row `BitSet` Allocations)**
    - **Bottleneck:** `new BitSet(buffer)` (`src/wire/serialize.ts`) allocates a JS array and runs a nested bit-unpacking loop for every row decoded in `op_fetch_response` and every row encoded in `executeBatch` / `sendExecute`.

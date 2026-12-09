@@ -1687,3 +1687,187 @@ describe('Socket – deferred write accumulation (regression #411)', function ()
     });
 
 });
+
+// ---------------------------------------------------------------------------
+// Packet reassembly (roadmap A1): responses split across many TCP chunks
+// ---------------------------------------------------------------------------
+
+describe('Packet reassembly – responses split across TCP chunks (A1)', function () {
+
+    const Xsql = require('../lib/wire/xsqlvar');
+
+    function column(Ctor, props) {
+        return Object.assign(new Ctor(), { subType: 0, scale: 0, nullable: true }, props);
+    }
+
+    // ID INTEGER, NAME VARCHAR(64), NOTE BLOB SUB_TYPE TEXT
+    function makeStatement(cnx) {
+        return {
+            handle: 1,
+            connection: cnx,
+            options: { asObject: true },
+            output: [
+                column(Xsql.SQLVarInt, { type: Const.SQL_LONG, length: 4, alias: 'ID', field: 'ID' }),
+                column(Xsql.SQLVarString, { type: Const.SQL_VARYING, length: 64, alias: 'NAME', field: 'NAME' }),
+                column(Xsql.SQLVarBlob, { type: Const.SQL_BLOB, subType: Const.isc_blob_text, length: 8, alias: 'NOTE', field: 'NOTE' }),
+            ],
+        };
+    }
+
+    // op_fetch_response stream (protocol 13+): a header [op, status, count]
+    // before every row and a final [op, 100, 0]; every 7th NAME is NULL
+    function buildFetchResponse(count) {
+        const w = new XdrWriter(1024);
+        for (let i = 1; i <= count; i++) {
+            w.addInt(Const.op_fetch_response);
+            w.addInt(0);
+            w.addInt(1);
+            const nameIsNull = i % 7 === 0;
+            w.addInt(nameIsNull ? 0x02000000 : 0); // null bitmap byte + 3 padding bytes
+            w.addInt(i);
+            if (!nameIsNull) {
+                w.addString('name-' + i, 'utf8');
+            }
+            w.addQuad({ high: 0, low: i });
+        }
+        w.addInt(Const.op_fetch_response);
+        w.addInt(100);
+        w.addInt(0);
+        return w.getData();
+    }
+
+    function buildSegmentResponse(payload) {
+        const w = new XdrWriter(payload.length + 64);
+        w.addInt(Const.op_response);
+        w.addInt(0);
+        w.addInt(0); w.addInt(0);
+        w.addInt(payload.length);
+        w.addBuffer(payload);
+        w.addAlignment(payload.length);
+        w.addInt(Const.isc_arg_end);
+        return w.getData();
+    }
+
+    function emitChunked(cnx, buffer, size) {
+        for (let i = 0; i < buffer.length; i += size) {
+            cnx._socket.emit('data', buffer.subarray(i, i + size));
+        }
+    }
+
+    let server;
+    let port;
+    let db;
+
+    beforeEach(async function () {
+        // the mock server only answers the attach handshake: the responses
+        // under test are injected straight into the client socket
+        ({ server, port } = await startMockServer(socket => {
+            makeDispatcher(socket, (s, opcode) => {
+                if (opcode === Const.op_connect) {
+                    s.write(buildOpAcceptData('Legacy_Auth'));
+                } else if (opcode === Const.op_attach) {
+                    s.write(buildOpResponse(42));
+                }
+            });
+        }));
+        db = await new Promise((resolve, reject) => {
+            Firebird.attach({
+                host: '127.0.0.1', port, database: '/mock/test.fdb',
+                user: 'SYSDBA', password: 'masterkey', blobAsText: true,
+            }, (err, d) => (err ? reject(err) : resolve(d)));
+        });
+    });
+
+    afterEach(async function () {
+        db.connection._socket.destroy();
+        await stopMockServer(server);
+    });
+
+    function fetchOnce(cnx, statement) {
+        return new Promise((resolve, reject) => {
+            cnx.fetch(statement, null, 400, function (err, ret) {
+                if (err) reject(err); else resolve(ret);
+            });
+        });
+    }
+
+    for (const size of [1, 5, 13, 4096]) {
+        it(`decodes a 400-row fetch delivered in ${size}-byte chunks exactly once per row`, async function () {
+            const cnx = db.connection;
+            const statement = makeStatement(cnx);
+            const events = [];
+            const onRow = (row, index) => events.push(index);
+            db.on('row', onRow);
+            try {
+                const pending = fetchOnce(cnx, statement);
+                emitChunked(cnx, buildFetchResponse(400), size);
+                const ret = await pending;
+
+                assert.strictEqual(ret.data.length, 400);
+                assert.strictEqual(ret.fetched, true);
+                for (let i = 1; i <= 400; i++) {
+                    const row = ret.data[i - 1];
+                    assert.strictEqual(row.ID, i);
+                    assert.strictEqual(row.NAME, i % 7 === 0 ? null : 'name-' + i);
+                    assert.strictEqual(typeof row.NOTE, 'function');
+                }
+                // every row is decoded, emitted and counted once, however the
+                // packet was split (re-decoding re-emitted earlier rows)
+                assert.deepStrictEqual(events, Array.from({ length: 400 }, (_, i) => i));
+                assert.strictEqual(statement.nbrowsfetched, 400);
+                // one text-blob resolver per row: a row cut mid-way must not
+                // leave the resolver of its first attempt behind
+                assert.strictEqual(ret.arrBlob.length, 400);
+                assert.strictEqual(cnx._xdr, undefined);
+            } finally {
+                db.removeListener('row', onRow);
+            }
+        });
+    }
+
+    it('keeps the queue aligned when a chunk ends a fetch and starts the next response', async function () {
+        const cnx = db.connection;
+        const statement = makeStatement(cnx);
+        const fetched = fetchOnce(cnx, statement);
+        const segment = new Promise((resolve, reject) => {
+            cnx.getSegment({ handle: 3 }, (err, ret) => (err ? reject(err) : resolve(ret)));
+        });
+        const payload = Buffer.from('tail-response-payload');
+        emitChunked(cnx, Buffer.concat([buildFetchResponse(50), buildSegmentResponse(payload)]), 7);
+
+        const ret = await fetched;
+        assert.strictEqual(ret.data.length, 50);
+        assert.strictEqual(ret.data[49].ID, 50);
+        const seg = await segment;
+        assert.ok(seg.buffer.equals(payload));
+    });
+
+    it('flattens a large opaque response once instead of on every chunk', async function () {
+        const cnx = db.connection;
+        const payload = Buffer.alloc(256 * 1024);
+        for (let i = 0; i < payload.length; i++) payload[i] = (i * 31) & 0xff;
+        const packet = buildSegmentResponse(payload);
+
+        const segment = new Promise((resolve, reject) => {
+            cnx.getSegment({ handle: 3 }, (err, ret) => (err ? reject(err) : resolve(ret)));
+        });
+
+        const concat = Buffer.concat;
+        let concats = 0;
+        Buffer.concat = function (...args) {
+            concats++;
+            return concat.apply(this, args);
+        };
+        try {
+            emitChunked(cnx, packet, 1024);
+        } finally {
+            Buffer.concat = concat;
+        }
+
+        const seg = await segment;
+        assert.ok(seg.buffer.equals(payload));
+        // the first chunk announces the opaque length; the other 255 chunks
+        // are only queued until it is reached (previously: one concat each)
+        assert.ok(concats <= 2, `expected at most 2 Buffer.concat calls, got ${concats}`);
+    });
+});
