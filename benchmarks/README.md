@@ -2,10 +2,11 @@
 
 Zero-dependency performance benchmark suite for `node-firebird`, built on `process.hrtime.bigint()`.
 
-The suite is split into three parts:
+The suite has four parts:
 1. **Offline CPU & Wire-Protocol Micro-Benchmarks (`benchmarks/micro.js`)** — runs anywhere with zero external services required. Exercises XDR/BLR serialization, `BitSet` null bitmaps, `DECFLOAT(16/34)` IEEE 754-2008 DPD math, `op_fetch_response` row-batch decoding across all output modes, large SQLDA `describe()` metadata parsing, `Srp256` handshake proofs, and `Arc4` wire encryption.
 2. **Live Firebird Server Benchmarks (`benchmarks/live.js`)** — opt-in end-to-end benchmarks against a running Firebird instance. Measures prepared-statement cache speedup (`statementCacheSize`), 1,000-row `SELECT` throughput (`queryAsync` objects vs `executeAsync` arrays), bulk `INSERT` throughput via `executeBatchAsync` (`op_batch_create` / `op_batch_msg` / `op_batch_exec`), and 64 KB `BLOB` write bandwidth.
-3. **Head-to-Head Driver Comparison (`benchmarks/compare.js` — see [`COMPARISON.md`](./COMPARISON.md))** — compares `node-firebird (wire)`, `node-firebird ({ native: true })`, `node-firebird-driver-native` (`libfbclient`), and `node-firebird-driver-wire` across identical SQL workloads.
+3. **Head-to-Head Driver Comparison (`benchmarks/compare.js` — see [`COMPARISON.md`](./COMPARISON.md))** — compares `node-firebird (wire)`, `node-firebird ({ native: true })`, `node-firebird-driver-native` (`libfbclient`), `node-firebird-driver-wire`, and, when `firebird-wasm` is installed, the two embedded WASM columns below, across identical SQL workloads.
+4. **Embedded WebAssembly Engine (`benchmarks/wasm.js`)**: runs the same workloads in-process, with no server, through `node-firebird ({ wasm: true })` and through `firebird-wasm`'s own `FirebirdBrowser` API. The second is a baseline that shows the adapter's overhead. Both are skipped if the optional `firebird-wasm` package isn't installed.
 
 ---
 
@@ -23,6 +24,9 @@ npm run bench:live
 
 # Run head-to-head comparison across node-firebird, node-firebird-driver-native, and node-firebird-driver-wire
 npm run bench:compare
+
+# Run only the embedded WebAssembly engine benchmarks (no Firebird server; needs `npm install firebird-wasm`)
+npm run bench:wasm
 
 # Run only the live Firebird server benchmarks
 node benchmarks/index.js --live
@@ -42,6 +46,7 @@ node benchmarks/index.js --json
 | *(none)* / `--micro` | Run offline wire-protocol and CPU micro-benchmarks (default). |
 | `--live` | Run only the live Firebird server benchmarks (gracefully skips if unreachable). |
 | `--compare` | Run head-to-head driver comparison (`npm run bench:compare`). See [`COMPARISON.md`](./COMPARISON.md). |
+| `--wasm` | Run only the embedded WebAssembly engine benchmarks (`npm run bench:wasm`). No server is needed. They are already part of `--compare`. |
 | `--all` | Run offline micro-benchmarks, live server benchmarks, and driver comparison. |
 | `--json` | Suppress ASCII tables and emit structured JSON with `opsPerSec`, `throughput`, `meanNs`, `p50Ns`, `p95Ns`, `minNs`, and `maxNs`. |
 
@@ -66,6 +71,8 @@ When `--live`, `--all`, or `FIREBIRD_BENCH_LIVE=1` is active, `benchmarks/live.j
 - [`benchmarks/harness.js`](./harness.js) — High-resolution timing harness (`benchSync`, `benchAsync`), automatic batch calibration, percentile computation (`mean`, `p50`, `p95`, `min`, `max`), and ASCII table formatter (`printTable`).
 - [`benchmarks/micro.js`](./micro.js) — Synthetic wire packet generators and offline CPU micro-benchmarks.
 - [`benchmarks/live.js`](./live.js) — Live Firebird server integration benchmarks.
+- [`benchmarks/compare.js`](./compare.js): Head-to-head driver comparison, and the shared workload definitions (`WORKLOADS`, `SQL`, seed data, `benchmarkNodeFirebird`).
+- [`benchmarks/wasm.js`](./wasm.js): Embedded WebAssembly engine benchmarks (`firebird-wasm`).
 
 ---
 
@@ -96,6 +103,12 @@ When `--live`, `--all`, or `FIREBIRD_BENCH_LIVE=1` is active, `benchmarks/live.j
 - **`SELECT 1,000 rows -> Arrays (executeAsync)`** — Fetches 1,000 6-column rows from Firebird as positional arrays.
 - **`INSERT 200 rows via executeBatchAsync`** — Inserts 200 rows per transaction using the Firebird 4.0+ wire batch protocol (`op_batch_create` / `op_batch_msg` / `op_batch_exec`).
 - **`BLOB 64 KB write round-trip`** — Uploads a 64 KB binary `BLOB` parameter and commits.
+
+### 5. Embedded WebAssembly Engine (`benchmarks/wasm.js`)
+- Prints the **engine cold start** time: loading the `.wasm` module and creating a `memory://` database.
+- Runs the six comparison workloads against a seeded `memory://` database, with five times as many iterations because each operation finishes in microseconds:
+  - **`node-firebird (wasm)`**: `{ wasm: true }` through `queryAsync`, `executeAsync`, `executeBatchAsync` and so on. The cost includes converting values to `node-firebird` conventions (`NUMERIC` to `number`, `TIMESTAMP` to `Date`, `BLOB` to `Buffer`).
+  - **`firebird-wasm`**: the package's own API (`prepare().query()`, `query()`, `rowMode: 'array'`, `transaction(tx => tx.execBatch())`) on a copy of the same database. This is the floor the adapter is measured against.
 
 ---
 

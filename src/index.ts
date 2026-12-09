@@ -15,6 +15,15 @@ import {
     attachOrCreateNative,
     dropNative,
 } from './native';
+import {
+    wasm,
+    hasWasmDriver,
+    loadWasmDriver,
+    attachWasm,
+    createWasm,
+    attachOrCreateWasm,
+    dropWasm,
+} from './wasm';
 import type {
     Options,
     SvcMgrOptions,
@@ -239,6 +248,10 @@ export function attach(options: Options | string, callback: DatabaseCallback): v
 export function attach(options: SvcMgrOptions, callback: ServiceManagerCallback): void;
 export function attach(options: any, callback: any): void {
     options = normalizeOptions(options);
+    if (options.wasm && !options.manager) {
+        attachWasm(options, callback);
+        return;
+    }
     if (options.native && !options.manager) {
         attachNative(options, callback);
         return;
@@ -270,6 +283,10 @@ export function attach(options: any, callback: any): void {
 
 export function drop(options: Options | string, callback: SimpleCallback): void {
     options = normalizeOptions(options);
+    if ((options as any).wasm) {
+        dropWasm(options, callback);
+        return;
+    }
     if ((options as any).native) {
         dropNative(options, callback);
         return;
@@ -286,6 +303,10 @@ export function drop(options: Options | string, callback: SimpleCallback): void 
 
 export function create(options: Options | string, callback: DatabaseCallback): void {
     options = normalizeOptions(options);
+    if ((options as any).wasm) {
+        createWasm(options, callback);
+        return;
+    }
     if ((options as any).native) {
         createNative(options, callback);
         return;
@@ -316,6 +337,10 @@ export function create(options: Options | string, callback: DatabaseCallback): v
 
 export function attachOrCreate(options: Options | string, callback: DatabaseCallback): void {
     options = normalizeOptions(options);
+    if ((options as any).wasm) {
+        attachOrCreateWasm(options, callback);
+        return;
+    }
     if ((options as any).native) {
         attachOrCreateNative(options, callback);
         return;
@@ -391,6 +416,7 @@ export type { PoolClusterOptions, ClusterSelector } from './pool-cluster';
 export { parseConnectionUri, parseConnectionString };
 export { parseNamedPlaceholders } from './named-params';
 export { native, hasNativeDriver, loadNativeDriver };
+export { wasm, hasWasmDriver, loadWasmDriver };
 
 /*
  * Promise / async-await API.

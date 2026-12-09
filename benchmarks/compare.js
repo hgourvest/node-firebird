@@ -75,6 +75,183 @@ function tryLoadExternalWireDriver() {
     return null;
 }
 
+const WORKLOADS = [
+    { key: 'point_cached', label: 'Point SELECT by PK (prepared / cached stmt)' },
+    { key: 'point_uncached', label: 'Point SELECT by PK (prepare + exec + dispose)' },
+    { key: 'select_1000_obj', label: 'SELECT 1,000 rows -> Objects' },
+    { key: 'select_1000_arr', label: 'SELECT 1,000 rows -> Arrays' },
+    { key: 'insert_200_batch', label: 'Bulk INSERT 200 rows (single transaction)' },
+    { key: 'blob_64k_write', label: 'BLOB 64 KB write round-trip' },
+];
+
+const SCHEMA_SQL = [
+    `CREATE TABLE BENCH_ITEMS (
+        ID INTEGER NOT NULL PRIMARY KEY,
+        CODE VARCHAR(32) NOT NULL,
+        TITLE VARCHAR(128) NOT NULL,
+        AMOUNT NUMERIC(15, 2) NOT NULL,
+        ACTIVE SMALLINT NOT NULL,
+        CREATED_AT TIMESTAMP NOT NULL
+    )`,
+    `CREATE TABLE BENCH_BATCH (
+        ID INTEGER NOT NULL,
+        NAME VARCHAR(64) NOT NULL,
+        SCORE INTEGER NOT NULL
+    )`,
+    `CREATE TABLE BENCH_BLOBS (
+        ID INTEGER NOT NULL PRIMARY KEY,
+        DATA BLOB SUB_TYPE BINARY
+    )`,
+];
+
+const SQL = {
+    point: 'SELECT ID, CODE, TITLE, AMOUNT, ACTIVE, CREATED_AT FROM BENCH_ITEMS WHERE ID = ?',
+    select1000: 'SELECT ID, CODE, TITLE, AMOUNT, ACTIVE, CREATED_AT FROM BENCH_ITEMS',
+    insertSeed: 'INSERT INTO BENCH_ITEMS (ID, CODE, TITLE, AMOUNT, ACTIVE, CREATED_AT) VALUES (?, ?, ?, ?, ?, ?)',
+    insertBatch: 'INSERT INTO BENCH_BATCH (ID, NAME, SCORE) VALUES (?, ?, ?)',
+    updateBlob: 'UPDATE BENCH_BLOBS SET DATA = ? WHERE ID = 1',
+};
+
+const SEED_ROWS = Array.from({ length: 1000 }, (_, i) => [
+    i + 1,
+    `CODE-${String(i + 1).padStart(5, '0')}`,
+    `Benchmark Item Title #${i + 1} with realistic description text`,
+    Number(((i + 1) * 13.37).toFixed(2)),
+    i % 2,
+    new Date(Date.UTC(2026, 0, 1, 12, 0, i % 60)),
+]);
+
+const BATCH_ROWS_200 = Array.from({ length: 200 }, (_, i) => [i + 1, `BatchUser-${i + 1}`, (i + 1) * 10]);
+
+const BLOB_PAYLOAD_64K = Buffer.alloc(64 * 1024, 0x61);
+
+/** Create the benchmark schema and seed data through a node-firebird connection. */
+async function seedBenchmarkDatabase(db) {
+    for (const ddl of SCHEMA_SQL) {
+        await db.queryAsync(ddl);
+    }
+    await db.executeBatchAsync(SQL.insertSeed, SEED_ROWS);
+    await db.queryAsync('INSERT INTO BENCH_BLOBS (ID, DATA) VALUES (?, ?)', [1, BLOB_PAYLOAD_64K]);
+}
+
+/**
+ * Run every workload through the node-firebird API (wire, { native: true }
+ * or { wasm: true }), attaching with `connectOptions`.
+ */
+async function benchmarkNodeFirebird(label, connectOptions, options = {}) {
+    const workloads = WORKLOADS;
+    const pointSql = SQL.point;
+    const select1000Sql = SQL.select1000;
+    const insertBatchSql = SQL.insertBatch;
+    const updateBlobSql = SQL.updateBlob;
+    const batchRows200 = BATCH_ROWS_200;
+    const blobPayload64K = BLOB_PAYLOAD_64K;
+    // in-process engines (wasm) finish each op far faster: sample more
+    const scale = options.iterationsScale || 1;
+    ensureFirebirdLockPermissions();
+    const results = [];
+    const cachedDb = await Firebird.attachAsync({
+        lowercase_keys: false,
+        statementCacheSize: 100,
+        ...connectOptions,
+    });
+
+    try {
+        const txCached = await cachedDb.transactionAsync(Firebird.ISOLATION_READ_COMMITTED_READ_ONLY);
+        try {
+            let id = 1;
+            const r = await benchAsync(
+                workloads[0].label,
+                async () => {
+                    id = (id % 1000) + 1;
+                    await txCached.queryAsync(pointSql, [id]);
+                },
+                { warmupIterations: 5, iterations: 40 * scale, itemsPerOp: 1, unit: 'queries/s' }
+            );
+            r.workloadKey = 'point_cached';
+            results.push(r);
+        } finally {
+            await txCached.commitAsync();
+        }
+
+        const rObj = await benchAsync(
+            workloads[2].label,
+            async () => {
+                await cachedDb.queryAsync(select1000Sql);
+            },
+            { warmupIterations: 3, iterations: 15 * scale, itemsPerOp: 1000, unit: 'rows/s' }
+        );
+        rObj.workloadKey = 'select_1000_obj';
+        results.push(rObj);
+
+        const rArr = await benchAsync(
+            workloads[3].label,
+            async () => {
+                await cachedDb.executeAsync(select1000Sql);
+            },
+            { warmupIterations: 3, iterations: 15 * scale, itemsPerOp: 1000, unit: 'rows/s' }
+        );
+        rArr.workloadKey = 'select_1000_arr';
+        results.push(rArr);
+
+        const rBatch = await benchAsync(
+            workloads[4].label,
+            async () => {
+                await cachedDb.executeBatchAsync(insertBatchSql, batchRows200);
+            },
+            { warmupIterations: 2, iterations: 10 * scale, itemsPerOp: 200, unit: 'rows/s' }
+        );
+        rBatch.workloadKey = 'insert_200_batch';
+        results.push(rBatch);
+
+        const rBlob = await benchAsync(
+            workloads[5].label,
+            async () => {
+                await cachedDb.queryAsync(updateBlobSql, [blobPayload64K]);
+            },
+            { warmupIterations: 2, iterations: 10 * scale, itemsPerOp: 64 / 1024, unit: 'MB/s' }
+        );
+        rBlob.workloadKey = 'blob_64k_write';
+        results.push(rBlob);
+    } finally {
+        await cachedDb.detachAsync();
+    }
+
+    ensureFirebirdLockPermissions();
+    const uncachedDb = await Firebird.attachAsync({
+        lowercase_keys: false,
+        ...connectOptions,
+        statementCacheSize: 0,
+    });
+    try {
+        const txUncached = await uncachedDb.transactionAsync(Firebird.ISOLATION_READ_COMMITTED_READ_ONLY);
+        try {
+            let id = 1;
+            const r = await benchAsync(
+                workloads[1].label,
+                async () => {
+                    id = (id % 1000) + 1;
+                    await txUncached.queryAsync(pointSql, [id]);
+                },
+                { warmupIterations: 5, iterations: 40 * scale, itemsPerOp: 1, unit: 'queries/s' }
+            );
+            r.workloadKey = 'point_uncached';
+            results.splice(1, 0, r);
+        } finally {
+            await txUncached.commitAsync();
+        }
+    } finally {
+        await uncachedDb.detachAsync();
+    }
+
+    if (!options.json) {
+        printTable(`Driver: ${label}`, results);
+    }
+    return results;
+}
+
+
+
 function getCompareConfig() {
     const dataDir = process.env.FIREBIRD_DATA || '/tmp';
     return {
@@ -138,58 +315,13 @@ async function runDriverComparison(options = {}) {
         return [];
     }
 
-    const workloads = [
-        { key: 'point_cached', label: 'Point SELECT by PK (prepared / cached stmt)' },
-        { key: 'point_uncached', label: 'Point SELECT by PK (prepare + exec + dispose)' },
-        { key: 'select_1000_obj', label: 'SELECT 1,000 rows -> Objects' },
-        { key: 'select_1000_arr', label: 'SELECT 1,000 rows -> Arrays' },
-        { key: 'insert_200_batch', label: 'Bulk INSERT 200 rows (single transaction)' },
-        { key: 'blob_64k_write', label: 'BLOB 64 KB write round-trip' },
-    ];
+    const workloads = WORKLOADS;
 
     const byDriver = {};
     const driverNames = [];
 
     try {
-        await setupDb.queryAsync(`
-            CREATE TABLE BENCH_ITEMS (
-                ID INTEGER NOT NULL PRIMARY KEY,
-                CODE VARCHAR(32) NOT NULL,
-                TITLE VARCHAR(128) NOT NULL,
-                AMOUNT NUMERIC(15, 2) NOT NULL,
-                ACTIVE SMALLINT NOT NULL,
-                CREATED_AT TIMESTAMP NOT NULL
-            )
-        `);
-        await setupDb.queryAsync(`
-            CREATE TABLE BENCH_BATCH (
-                ID INTEGER NOT NULL,
-                NAME VARCHAR(64) NOT NULL,
-                SCORE INTEGER NOT NULL
-            )
-        `);
-        await setupDb.queryAsync(`
-            CREATE TABLE BENCH_BLOBS (
-                ID INTEGER NOT NULL PRIMARY KEY,
-                DATA BLOB SUB_TYPE BINARY
-            )
-        `);
-
-        const seedRows = Array.from({ length: 1000 }, (_, i) => [
-            i + 1,
-            `CODE-${String(i + 1).padStart(5, '0')}`,
-            `Benchmark Item Title #${i + 1} with realistic description text`,
-            Number(((i + 1) * 13.37).toFixed(2)),
-            i % 2,
-            new Date(Date.UTC(2026, 0, 1, 12, 0, i % 60)),
-        ]);
-        await setupDb.executeBatchAsync(
-            'INSERT INTO BENCH_ITEMS (ID, CODE, TITLE, AMOUNT, ACTIVE, CREATED_AT) VALUES (?, ?, ?, ?, ?, ?)',
-            seedRows
-        );
-
-        const blobPayload64K = Buffer.alloc(64 * 1024, 0x61);
-        await setupDb.queryAsync('INSERT INTO BENCH_BLOBS (ID, DATA) VALUES (?, ?)', [1, blobPayload64K]);
+        await seedBenchmarkDatabase(setupDb);
 
         // Detach setupDb before running benchmarks so every driver runs with a
         // single exclusive attachment (avoiding multi-attachment lock-manager
@@ -197,129 +329,21 @@ async function runDriverComparison(options = {}) {
         await setupDb.detachAsync();
         setupDb = null;
 
-        const batchRows200 = Array.from({ length: 200 }, (_, i) => [
-            i + 1,
-            `BatchUser-${i + 1}`,
-            (i + 1) * 10,
-        ]);
+        const pointSql = SQL.point;
+        const select1000Sql = SQL.select1000;
+        const insertBatchSql = SQL.insertBatch;
+        const updateBlobSql = SQL.updateBlob;
+        const batchRows200 = BATCH_ROWS_200;
+        const blobPayload64K = BLOB_PAYLOAD_64K;
 
-        const pointSql = 'SELECT ID, CODE, TITLE, AMOUNT, ACTIVE, CREATED_AT FROM BENCH_ITEMS WHERE ID = ?';
-        const select1000Sql = 'SELECT ID, CODE, TITLE, AMOUNT, ACTIVE, CREATED_AT FROM BENCH_ITEMS';
-        const insertBatchSql = 'INSERT INTO BENCH_BATCH (ID, NAME, SCORE) VALUES (?, ?, ?)';
-        const updateBlobSql = 'UPDATE BENCH_BLOBS SET DATA = ? WHERE ID = 1';
-
-        // ===================================================================
-        // 1. Helper for node-firebird API (wire mode & { native: true } mode)
-        // ===================================================================
-        async function benchmarkNodeFirebird(label, extraOptions) {
-            ensureFirebirdLockPermissions();
+        async function runNodeFirebird(label, extraOptions) {
             driverNames.push(label);
-            const results = [];
-            const cachedDb = await Firebird.attachAsync({
-                ...cfg,
-                lowercase_keys: false,
-                statementCacheSize: 100,
-                ...extraOptions,
-            });
-
-            try {
-                const txCached = await cachedDb.transactionAsync(Firebird.ISOLATION_READ_COMMITTED_READ_ONLY);
-                try {
-                    let id = 1;
-                    const r = await benchAsync(
-                        workloads[0].label,
-                        async () => {
-                            id = (id % 1000) + 1;
-                            await txCached.queryAsync(pointSql, [id]);
-                        },
-                        { warmupIterations: 5, iterations: 40, itemsPerOp: 1, unit: 'queries/s' }
-                    );
-                    r.workloadKey = 'point_cached';
-                    results.push(r);
-                } finally {
-                    await txCached.commitAsync();
-                }
-
-                const rObj = await benchAsync(
-                    workloads[2].label,
-                    async () => {
-                        await cachedDb.queryAsync(select1000Sql);
-                    },
-                    { warmupIterations: 3, iterations: 15, itemsPerOp: 1000, unit: 'rows/s' }
-                );
-                rObj.workloadKey = 'select_1000_obj';
-                results.push(rObj);
-
-                const rArr = await benchAsync(
-                    workloads[3].label,
-                    async () => {
-                        await cachedDb.executeAsync(select1000Sql);
-                    },
-                    { warmupIterations: 3, iterations: 15, itemsPerOp: 1000, unit: 'rows/s' }
-                );
-                rArr.workloadKey = 'select_1000_arr';
-                results.push(rArr);
-
-                const rBatch = await benchAsync(
-                    workloads[4].label,
-                    async () => {
-                        await cachedDb.executeBatchAsync(insertBatchSql, batchRows200);
-                    },
-                    { warmupIterations: 2, iterations: 10, itemsPerOp: 200, unit: 'rows/s' }
-                );
-                rBatch.workloadKey = 'insert_200_batch';
-                results.push(rBatch);
-
-                const rBlob = await benchAsync(
-                    workloads[5].label,
-                    async () => {
-                        await cachedDb.queryAsync(updateBlobSql, [blobPayload64K]);
-                    },
-                    { warmupIterations: 2, iterations: 10, itemsPerOp: 64 / 1024, unit: 'MB/s' }
-                );
-                rBlob.workloadKey = 'blob_64k_write';
-                results.push(rBlob);
-            } finally {
-                await cachedDb.detachAsync();
-            }
-
-            ensureFirebirdLockPermissions();
-            const uncachedDb = await Firebird.attachAsync({
-                ...cfg,
-                lowercase_keys: false,
-                statementCacheSize: 0,
-                ...extraOptions,
-            });
-            try {
-                const txUncached = await uncachedDb.transactionAsync(Firebird.ISOLATION_READ_COMMITTED_READ_ONLY);
-                try {
-                    let id = 1;
-                    const r = await benchAsync(
-                        workloads[1].label,
-                        async () => {
-                            id = (id % 1000) + 1;
-                            await txUncached.queryAsync(pointSql, [id]);
-                        },
-                        { warmupIterations: 5, iterations: 40, itemsPerOp: 1, unit: 'queries/s' }
-                    );
-                    r.workloadKey = 'point_uncached';
-                    results.splice(1, 0, r);
-                } finally {
-                    await txUncached.commitAsync();
-                }
-            } finally {
-                await uncachedDb.detachAsync();
-            }
-
-            if (!options.json) {
-                printTable(`Driver: ${label}`, results);
-            }
-            byDriver[label] = results;
+            byDriver[label] = await benchmarkNodeFirebird(label, { ...cfg, ...extraOptions }, options);
         }
 
-        await benchmarkNodeFirebird('node-firebird (wire)', { native: false });
+        await runNodeFirebird('node-firebird (wire)', { native: false });
         if (nativeMod) {
-            await benchmarkNodeFirebird('node-firebird (native)', { native: true });
+            await runNodeFirebird('node-firebird (native)', { native: true });
         }
 
         // ===================================================================
@@ -517,6 +541,16 @@ async function runDriverComparison(options = {}) {
             console.log('\n[Driver Comparison] node-firebird-driver-wire not found — skipping external wire driver column.');
         }
 
+        // Embedded WASM engine (in-process, no server), when firebird-wasm is installed
+        if (options.wasm !== false) {
+            // required lazily: wasm.js itself requires this module
+            const { runWasmBenchmarks } = require('./wasm');
+            for (const suite of await runWasmBenchmarks(options)) {
+                driverNames.push(suite.driver);
+                byDriver[suite.driver] = suite.results;
+            }
+        }
+
         if (!options.json && driverNames.length > 1) {
             printComparisonSummary(workloads, driverNames, byDriver);
         }
@@ -547,4 +581,12 @@ if (require.main === module) {
 
 module.exports = {
     runDriverComparison,
+    printComparisonSummary,
+    benchmarkNodeFirebird,
+    seedBenchmarkDatabase,
+    WORKLOADS,
+    SQL,
+    SEED_ROWS,
+    BATCH_ROWS_200,
+    BLOB_PAYLOAD_64K,
 };

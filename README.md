@@ -17,6 +17,8 @@
 - [Extensive Examples](#extensive-examples) — DECFLOAT/INT128, query cancellation (AbortSignal), batch execution (bulk inserts incl. BLOBs), bulk-insert stream (batchStream), statement timeouts, scrollable cursors, RETURNING multiple rows, SKIP LOCKED, advanced pooling
 - [Using node-firebird with Express.js](#using-node-firebird-with-expressjs)
 - [FAQ](#faq)
+- [Optional backends](#optional-backends) — the native client library (`{ native: true }`) and the embedded WebAssembly engine (`{ wasm: true }`, no server needed)
+- [Benchmarks & driver comparison](#benchmarks--driver-comparison)
 - [Contributing](#contributing) · [Contributors](#contributors)
 
 ## Community & resources
@@ -24,6 +26,7 @@
 - [Firebird forum](https://groups.google.com/forum/#!forum/node-firebird) on Google Groups — questions and discussion
 - [GitHub issues](https://github.com/hgourvest/node-firebird/issues) — bug reports and feature requests
 - [ROADMAP](ROADMAP.md) — planned work and protocol implementation status
+- Embedded Firebird in Node.js and the browser: [WebAssembly guide](docs/WASM.md)
 - Driver internals: [SRP authentication protocol](docs/SRP_PROTOCOL.md) · [database encryption key callback](docs/ENCRYPTION_CALLBACK.md)
 - Firebird itself: [documentation](https://firebirdsql.org/en/documentation/) · [limits and data types](https://firebirdsql.org/en/firebird-technical-specifications/) · [Twitter/X](https://twitter.com/firebirdsql/) · [Facebook](https://www.facebook.com/FirebirdSQL)
 
@@ -95,9 +98,11 @@ docker run -d --name firebird -p 3050:3050 \
 - `lib/` — compiled CommonJS + generated `.d.ts` declarations; build output,
   gitignored — never edit it by hand
 - `test/` — vitest suite (integration tests at the top level, server-free
-  tests in `test/unit/`)
-- `benchmarks/` — zero-dependency wire-protocol & live server benchmark suite
-  (see [`benchmarks/README.md`](benchmarks/README.md))
+  tests in `test/unit/`; `test/wasm.js` runs on the embedded `firebird-wasm`
+  engine, a dev dependency, and needs no server either)
+- `benchmarks/` — zero-dependency wire-protocol, live server, driver
+  comparison and embedded WASM benchmark suites (see
+  [`benchmarks/README.md`](benchmarks/README.md))
 
 **Workflow**
 
@@ -2615,7 +2620,21 @@ in `firebird.conf` and publish that port too. See
 picture, including the `0.0.0.0`/`::` case and why a DROP firewall rule delays the error by
 roughly two minutes.
 
-## Optional Native Driver Support (`node-firebird-driver-native`)
+## Optional backends
+
+By default the driver talks to a Firebird server over its own pure-JavaScript implementation of
+the wire protocol. Two optional packages can replace that transport without changing your code:
+
+| Option | Package | What runs | Needs a server |
+| :--- | :--- | :--- | :--- |
+| *(default)* | — | Pure-JS wire protocol | Yes |
+| `native: true` | `node-firebird-driver-native` | `libfbclient` via N-API (remote or embedded `.fdb`) | Yes, unless `embedded: true` with a local Firebird install |
+| `wasm: true` | `firebird-wasm` | The Firebird engine compiled to WebAssembly, in-process | **No** |
+
+Both packages are optional. `node-firebird` has no dependency on them, and you install one only
+if you want it.
+
+### Native client library (`node-firebird-driver-native`)
 
 By default, `node-firebird` uses its zero-dependency pure JavaScript wire protocol implementation. If `node-firebird-driver-native` (and `libfbclient.so` / `fbclient.dll` / `libfbclient.dylib`) is installed in your environment, you can opt into the native C++ N-API driver per connection or pool while keeping the exact same `node-firebird` API (`queryAsync`, `executeAsync`, `executeBatchAsync`, `withTransaction`, `db.sql`, `statementCacheSize`, `pool`, etc.):
 
@@ -2642,6 +2661,42 @@ if (Firebird.hasNativeDriver()) {
 
 You can also use the `Firebird.native` namespace directly (`Firebird.native.attachAsync(options)`, `Firebird.native.createAsync(options)`, `Firebird.native.pool(max, options)`), or pass `?native=true` in a `firebird://` connection URI.
 
+### Embedded WebAssembly engine (`firebird-wasm`)
+
+[`firebird-wasm`](https://www.npmjs.com/package/firebird-wasm) is the Firebird engine compiled to
+WebAssembly. With `wasm: true` it runs inside your Node.js process. You don't need a server,
+`libfbclient` or a native addon, and the `node-firebird` API stays the same. Use it for test
+suites, CLIs, desktop or Electron apps, and local caches:
+
+```js
+const Firebird = require('node-firebird'); // npm install firebird-wasm
+
+if (Firebird.hasWasmDriver()) {
+    // in-memory: created on first attach, discarded after the last detach
+    const db = await Firebird.attachAsync({ wasm: true, database: 'memory://app' });
+
+    // or a local .fdb file, written back to disk after every commit by default
+    // const db = await Firebird.attachOrCreateAsync({ wasm: true, database: './data/app.fdb' });
+
+    await db.queryAsync('CREATE TABLE T (ID INTEGER NOT NULL PRIMARY KEY, NAME VARCHAR(50))');
+    await db.queryAsync('INSERT INTO T VALUES (?, ?)', [1, 'hello']);
+    console.log(await db.sql`SELECT * FROM T`); // [{ ID: 1, NAME: 'hello' }]
+    await db.detachAsync();
+}
+```
+
+`Firebird.wasm.*` mirrors `Firebird.native.*`. Pools (`Firebird.pool(n, { wasm: true, … })`) and
+`?wasm=true` in a connection URI work too. `wasmPersist` (`'commit'`, `'detach'` or `'manual'`)
+controls when a file-backed database is written to disk. Writers take turns, as in SQLite: one
+read-write transaction at a time per database, with others queuing for up to `wasmLockTimeout`
+ms. `db.wasmDatabase` exposes the underlying
+`firebird-wasm` instance, which adds Arrow and columnar queries, snapshots and live queries.
+
+In the **browser**, use `firebird-wasm` directly. It runs the same engine in a Web Worker and
+persists to IndexedDB or OPFS, and `.fdb` images move between the browser, Node.js and a Firebird
+6 server. [docs/WASM.md](docs/WASM.md) covers browser setup, persistence modes, differences from
+the wire protocol (no Service Manager or events, one process per file) and benchmarks.
+
 ## Benchmarks & Driver Comparison
 
 See [`benchmarks/README.md`](./benchmarks/README.md) for the offline micro-benchmark and live Firebird server benchmark suites (`npm run bench`, `npm run bench:live`), and [`benchmarks/COMPARISON.md`](./benchmarks/COMPARISON.md) for the head-to-head comparison across:
@@ -2650,11 +2705,13 @@ See [`benchmarks/README.md`](./benchmarks/README.md) for the offline micro-bench
 - **`node-firebird` (`{ native: true }`)** — optional native adapter
 - **`node-firebird-driver-native`** — raw `libfbclient` N-API binding
 - **`node-firebird-driver-wire`** — external pure JS wire driver
+- **`node-firebird` (`{ wasm: true }`)** and raw **`firebird-wasm`** — the embedded in-process WebAssembly engine (when `firebird-wasm` is installed)
 
-Run the comparison locally against a running Firebird server with:
+Run the comparison locally against a running Firebird server, or only the embedded WASM benchmarks (no server needed):
 
 ```bash
 npm run bench:compare
+npm run bench:wasm
 ```
 
 ## Contributing

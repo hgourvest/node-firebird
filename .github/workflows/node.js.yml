@@ -106,6 +106,9 @@ jobs:
         FIREBIRD_DATA: /firebird/data
       run: npm run bench:live
 
+    - name: Benchmark (Embedded WASM engine, no server)
+      run: npm run bench:wasm
+
     - name: Show Firebird log on failure
       if: failure()
       run: |

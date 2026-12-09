@@ -746,6 +746,36 @@ export interface Options {
      * in embedded mode (omitting `host/port:`) via `libfbclient`.
      */
     embedded?: boolean;
+    /**
+     * When `true`, run the Firebird engine in-process as WebAssembly via the
+     * optional `firebird-wasm` package: no server, no `libfbclient`, no
+     * native addon. `database` is either `memory://name` (discarded when the
+     * last attachment detaches) or a path to a local `.fdb` file, loaded into
+     * memory and written back according to {@link wasmPersist}. `host`,
+     * `port`, `user` and `password` are ignored. Default `false`.
+     */
+    wasm?: boolean;
+    /**
+     * When a file-backed `wasm: true` database is written back to its `.fdb`
+     * file: after every committed write (`'commit'`, default), only when the
+     * last attachment detaches (`'detach'`), or only on `db.persistAsync()`
+     * (`'manual'`).
+     */
+    wasmPersist?: 'commit' | 'detach' | 'manual';
+    /**
+     * With `wasm: true`, writers take turns: one read-write transaction (or
+     * autocommitted write) at a time per database, as in SQLite, because the
+     * in-process engine would otherwise block the event loop on a row-lock
+     * wait. This is how long (ms) a writer queues before it fails with
+     * `isc_lock_conflict`. `0` fails at once. A transaction started with
+     * `isc_tpb_nowait` always fails at once. Default `10000`.
+     */
+    wasmLockTimeout?: number;
+    /**
+     * Extra options passed to the `firebird-wasm` engine (`FirebirdBrowser`),
+     * e.g. `{ threads: true }`, `encryptionKey` or `icuLocaleData`.
+     */
+    wasmOptions?: Record<string, any>;
 }
 
 /** Column metadata passed to the {@link Options.typeCast} hook. */

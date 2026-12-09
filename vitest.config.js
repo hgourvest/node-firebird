@@ -54,7 +54,8 @@ module.exports = defineConfig({
             'test/row-type.js',
             'test/collations.js',
             'test/ping-watchdog.js',
-            'test/native.js'
+            'test/native.js',
+            'test/wasm.js'
         ],
     },
 });

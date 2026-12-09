@@ -55,10 +55,20 @@
         "lint": "oxlint",
         "bench": "node benchmarks/index.js",
         "bench:live": "node benchmarks/index.js --micro --live",
-        "bench:compare": "node benchmarks/index.js --compare"
+        "bench:compare": "node benchmarks/index.js --compare",
+        "bench:wasm": "node benchmarks/index.js --wasm"
+    },
+    "peerDependencies": {
+        "firebird-wasm": ">=0.30.0"
+    },
+    "peerDependenciesMeta": {
+        "firebird-wasm": {
+            "optional": true
+        }
     },
     "devDependencies": {
         "@types/node": "^26.1.1",
+        "firebird-wasm": "^0.30.0",
         "oxlint": "^0.15.11",
         "typescript": "^7.0.2",
         "vitest": "^4.1.11"

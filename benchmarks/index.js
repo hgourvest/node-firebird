@@ -5,13 +5,17 @@ const os = require('node:os');
 const { runMicroBenchmarks } = require('./micro');
 const { runLiveBenchmarks } = require('./live');
 const { runDriverComparison } = require('./compare');
+const { runWasmBenchmarks } = require('./wasm');
 
 async function main() {
     const args = new Set(process.argv.slice(2));
     const json = args.has('--json');
     const wantCompare = args.has('--compare') || args.has('--all');
     const wantLive = args.has('--live') || args.has('--all') || process.env.FIREBIRD_BENCH_LIVE === '1';
-    const wantMicro = (!args.has('--live') && !args.has('--compare')) || args.has('--micro') || args.has('--all');
+    // --compare already includes the WASM columns
+    const wantWasm = args.has('--wasm') && !wantCompare;
+    const wantMicro =
+        (!args.has('--live') && !args.has('--compare') && !args.has('--wasm')) || args.has('--micro') || args.has('--all');
 
     if (!json) {
         const cpus = os.cpus();
@@ -39,8 +43,13 @@ async function main() {
         allSuites.push(...compareSuites);
     }
 
-    if (!wantLive && !wantCompare && !json) {
-        console.log('\nTip: Run `npm run bench:live` or `npm run bench:compare` to also run live server and multi-driver comparison benchmarks.\n');
+    if (wantWasm) {
+        const wasmSuites = await runWasmBenchmarks({ json });
+        allSuites.push(...wasmSuites);
+    }
+
+    if (!wantLive && !wantCompare && !wantWasm && !json) {
+        console.log('\nTip: Run `npm run bench:live`, `npm run bench:compare` or `npm run bench:wasm` to also run live server, multi-driver comparison and embedded WASM benchmarks.\n');
     }
 
     if (json) {

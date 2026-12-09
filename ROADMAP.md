@@ -353,6 +353,9 @@ With Rounds 1 & 2 complete and the issue tracker at **0 open issues and 0 open P
 13. **Optional Native Driver Support (`node-firebird-driver-native`)** ✅ Implemented
     - **Deliverables:** Optional `{ native: true }` / `Firebird.native` / `Firebird.hasNativeDriver()` adapter over `node-firebird-driver-native` (`libfbclient.so` / `fbclient.dll` / `libfbclient.dylib`), preserving the `node-firebird` callback + Promise API (`queryAsync`, `executeAsync`, `executeBatchAsync`, `withTransaction`, `savepoint`, `db.sql`, `statementCacheSize`, `pool`, `embedded: true`).
 
+14. **Optional Embedded WebAssembly Engine (`firebird-wasm`)** ✅ Implemented
+    - **Deliverables:** an optional `{ wasm: true }` backend, with `Firebird.wasm` and `Firebird.hasWasmDriver()`, over the `firebird-wasm` package. It runs the Firebird engine in-process as WebAssembly, so it needs no server, `libfbclient` or native addon. Supports `memory://` and file-backed `.fdb` databases (`wasmPersist`: `commit` / `detach` / `manual`), and keeps the callback and Promise API, transactions (including retaining), savepoints, `executeBatch`, `withMeta`, `numericMode` and `dateStrings`. Tests are in `test/wasm.js` (no server needed). Benchmarks are in `benchmarks/wasm.js` (`npm run bench:wasm`) and are included in `bench:compare`. The guide, which covers browser use, is [docs/WASM.md](docs/WASM.md).
+
 ---
 
 We believe these changes will make `node-firebird` a more robust, modern, and developer-friendly library for accessing Firebird databases. Contributions are welcome — please check the [open issues](https://github.com/hgourvest/node-firebird/issues) and the [contributing guide](README.md#contributing) for details.

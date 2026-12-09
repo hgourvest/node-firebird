@@ -1,6 +1,6 @@
 # Node.js Firebird Drivers — Head-to-Head Benchmark Comparison
 
-This page compares the runtime performance of the three Node.js Firebird driver implementations against a live **Firebird 6.0** server:
+This page compares the runtime performance of the Node.js Firebird driver implementations against a live **Firebird 6.0** server, plus the in-process [embedded WebAssembly engine](#embedded-webassembly-engine-firebird-wasm):
 
 1. **`node-firebird (wire)`** — This library's default pure JavaScript / TypeScript wire protocol driver (Protocol 10–20).
 2. **`node-firebird ({ native: true })`** — This library's high-level API (`queryAsync`, `executeAsync`, `executeBatchAsync`, LRU statement cache, `db.sql`, `pool`) running over the optional `node-firebird-driver-native` backend.
@@ -103,6 +103,34 @@ This page compares the runtime performance of the three Node.js Firebird driver 
 
 ---
 
+## Embedded WebAssembly Engine (`firebird-wasm`)
+
+When the optional [`firebird-wasm`](https://www.npmjs.com/package/firebird-wasm) package is installed, `npm run bench:compare` adds two more columns. `npm run bench:wasm` runs them on their own, with no server:
+
+- **`node-firebird (wasm)`**: this library's API with `{ wasm: true }` (see [docs/WASM.md](../docs/WASM.md)).
+- **`firebird-wasm`**: the package's own `FirebirdBrowser` API, a baseline for the adapter's overhead.
+
+The engine runs **inside the Node.js process**, so these numbers have no network or IPC cost. They don't compare like-for-like with the server columns above. They show what an embedded database is worth when the workload can live in-process.
+
+Ranges are from three runs, recorded with `firebird-wasm` 0.30.0 (Firebird 6.0 engine, single-threaded `firebird-embedded-st.wasm`), Node.js `v26.0.0`, Intel Core i7-9700K, `memory://` database. Engine cold start (loading the module and creating the database) took about 250 ms.
+
+| Workload | `node-firebird` (`{ wasm: true }`) | `firebird-wasm` (raw API) |
+| :--- | ---: | ---: |
+| Point `SELECT` by PK (prepared / cached stmt) | 13,416–14,037 queries/s *(71–75 µs)* | 13,460–13,899 queries/s *(72–74 µs)* |
+| Point `SELECT` by PK (prepare + exec + dispose) | 16,656–19,605 queries/s *(51–60 µs)* | 13,909–15,511 queries/s *(64–72 µs)* |
+| `SELECT` 1,000 rows -> Objects | 249,135–256,152 rows/s *(3.90–4.01 ms)* | 235,094–342,196 rows/s *(2.92–4.25 ms)* |
+| `SELECT` 1,000 rows -> Arrays | 282,668–289,096 rows/s *(3.46–3.54 ms)* | 313,013–338,774 rows/s *(2.95–3.19 ms)* |
+| Bulk `INSERT` 200 rows (single transaction) | 168,341–185,194 rows/s *(1.08–1.19 ms)* | 165,902–232,700 rows/s *(0.86–1.21 ms)* |
+| `BLOB` 64 KB write round-trip | 270–357 MB/s *(175–231 µs)* | 361–496 MB/s *(126–173 µs)* |
+
+Notes:
+
+- The "prepared / cached" row for `node-firebird (wasm)` runs inside one explicit read-only transaction. The "uncached" row autocommits each query. `statementCacheSize` has no effect in WASM mode because the engine caches prepared statements itself, which is why the "uncached" row can come out faster.
+- Point lookups run at the same speed as the raw API. Bulk paths are about 10–45% slower. That cost is converting values (`NUMERIC` strings to numbers, timestamp strings to `Date`, BLOB bytes to `Buffer`) and keeping an explicit transaction open through `firebird-wasm`'s callback-scoped transaction API.
+- These numbers are for a `memory://` database. A file-backed database with the default `wasmPersist: 'commit'` also rewrites the whole `.fdb` file after every committed write. Use `'detach'` or `'manual'` for write-heavy workloads.
+
+---
+
 ## Reproducing These Benchmarks
 
 ```bash
@@ -111,6 +139,10 @@ npm run bench:compare
 
 # Or with custom connection settings:
 ISC_HOST=127.0.0.1 ISC_PORT=3050 ISC_USER=SYSDBA ISC_PASSWORD=masterkey FIREBIRD_DATA=/tmp npm run bench:compare
+
+# Only the embedded WebAssembly engine (no server; needs the optional package):
+npm install --no-save firebird-wasm
+npm run bench:wasm
 
 # Emit machine-readable JSON:
 node benchmarks/index.js --compare --json
