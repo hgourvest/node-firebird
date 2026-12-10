@@ -17,7 +17,11 @@ class EventConnection {
     _terminalErrorReported: boolean;
     _intentionalClose: boolean;
 
-    constructor(host: string, port: number, callback: ((err?: Error) => void) | undefined, db: any) {
+    /**
+     * Connect the auxiliary event channel: to host:port, or, when `path` is
+     * given (main connection over a Unix domain socket), to that socket.
+     */
+    constructor(host: string, port: number, callback: ((err?: Error) => void) | undefined, db: any, path?: string) {
         var self = this;
         this.db = db;
         this.emgr = null;
@@ -26,13 +30,13 @@ class EventConnection {
         this._connectSettled = false;
         this._terminalErrorReported = false;
         this._intentionalClose = false;
-        this._socket = net.createConnection(port, host);
-        this._bind_events(host, port, callback);
+        this._socket = path ? net.createConnection({ path: path }) : net.createConnection(port, host);
+        this._bind_events(path || host + ':' + port, callback);
         this.error = null;
         this.eventcallback = null;
     }
 
-    _bind_events(host: string, port: number, callback?: (err?: Error) => void): void {
+    _bind_events(target: string, callback?: (err?: Error) => void): void {
         var self = this;
 
         function finishConnect(err?: Error) {
@@ -66,9 +70,9 @@ class EventConnection {
         self._socket.on('close', function () {
             self._isClosed = true;
             if (!self._isOpened) {
-                finishConnect(self.error || new Error(`Event connection to ${host}:${port} closed before connecting.`));
+                finishConnect(self.error || new Error(`Event connection to ${target} closed before connecting.`));
             } else if (!self._intentionalClose && self.eventcallback && !self._terminalErrorReported) {
-                reportTerminalError(new Error(`Event connection to ${host}:${port} closed unexpectedly.`));
+                reportTerminalError(new Error(`Event connection to ${target} closed unexpectedly.`));
             }
             self._isOpened = false;
         })

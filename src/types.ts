@@ -578,6 +578,13 @@ export interface Options {
      * `inet6://` connection URIs.
      */
     ipFamily?: 4 | 6;
+    /**
+     * Connect through a Unix domain socket instead of TCP (Firebird 6
+     * `RemoteServiceUnixSocket`). `host`, `port`, `ipFamily` and the TCP
+     * keepalive options are ignored when it is set. Set by
+     * `unix://<socket path>:<database>` connection strings.
+     */
+    socketPath?: string;
     pluginName?: string;
     parallelWorkers?: number;
     maxInlineBlobSize?: number;

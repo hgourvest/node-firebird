@@ -23,6 +23,7 @@ module.exports = defineConfig({
             'test/batch.js',
             'test/batch-stream.js',
             'test/uri.js',
+            'test/unix-socket.js',
             'test/named-params.js',
             'test/returning-failure.js',
             'test/select-for-update.js',

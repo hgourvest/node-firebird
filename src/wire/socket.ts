@@ -111,13 +111,19 @@ class Socket {
     encryptCipher: any;
     decryptCipher: any;
 
-    constructor(port: number, host: string, enableKeepAlive = true, keepAliveInitialDelay = 60000, ipFamily?: 4 | 6) {
-        // family: 0 is "either" (Node's default); 4/6 pin the resolver
-        this._socket = net.createConnection({ port: port, host: host, family: ipFamily || 0 });
-        this._socket.setNoDelay(true);
-        // TCP keepalive probing detects dead/stale connections; the delay is
-        // how long the socket must be idle before the first probe.
-        this._socket.setKeepAlive(enableKeepAlive, keepAliveInitialDelay);
+    constructor(port: number, host: string, enableKeepAlive = true, keepAliveInitialDelay = 60000, ipFamily?: 4 | 6, socketPath?: string) {
+        if (socketPath) {
+            // Unix domain socket (Firebird 6): same wire protocol, no TCP
+            // options to set
+            this._socket = net.createConnection({ path: socketPath });
+        } else {
+            // family: 0 is "either" (Node's default); 4/6 pin the resolver
+            this._socket = net.createConnection({ port: port, host: host, family: ipFamily || 0 });
+            this._socket.setNoDelay(true);
+            // TCP keepalive probing detects dead/stale connections; the delay is
+            // how long the socket must be idle before the first probe.
+            this._socket.setKeepAlive(enableKeepAlive, keepAliveInitialDelay);
+        }
         this.compressor = null;
         this.compressorBuffer = [];
         this.decompressor = null;

@@ -215,6 +215,7 @@ options.pingTimeoutMillis = 5000; // optional (pool only); timeout in ms for the
 options.enableKeepAlive = true; // TCP keepalive probing to detect dead/stale connections (same option names as mysql2); set to false to disable
 options.keepAliveInitialDelay = 60000; // ms a socket must be idle before the first keepalive probe (ignored when enableKeepAlive is false)
 options.ipFamily = 4; // optional; force IPv4 (4) or IPv6 (6) when resolving host — also set by inet4:// / inet6:// URIs
+options.socketPath = undefined; // optional; Firebird 6 Unix domain socket path instead of host/port — also set by unix://<socket>:<database> strings
 options.parallelWorkers = undefined; // optional; request multiple thread workers for maintenance/index tasks (FB >= 5)
 options.maxInlineBlobSize = undefined; // optional; threshold size in bytes for inline blob transmission (default 65535, FB >= 5.0.3)
 options.maxNegotiatedProtocols = undefined; // optional; cap how many protocol versions are offered, oldest first (default: all, up to Protocol 20; set to 10 to stop at Protocol 19)
@@ -276,8 +277,35 @@ the same rules, so a string that works with isql works here unchanged:
 | `inet6://[::1]/employee` | IPv6 only (sets `ipFamily: 6`) |
 
 `inet://` strings may carry credentials and query options exactly like
-`firebird://` ones. The local-only transports `xnet://` and `wnet://` are
-rejected — this driver speaks TCP only.
+`firebird://` ones. The Windows-only shared-memory and named-pipe
+transports `xnet://` and `wnet://` are rejected.
+
+### Unix domain sockets (Firebird 6)
+
+A Firebird 6 server can also listen on a Unix domain socket
+(`RemoteServiceUnixSocket` in `firebird.conf`), using the same wire
+protocol. Connect with the `socketPath` option or Firebird's own
+`unix://<socket path>:<database>` string:
+
+```js
+const db = await Firebird.attachAsync({
+  socketPath: '/run/firebird/firebird.sock',
+  database: '/db/mydb.fdb',
+  user: 'SYSDBA',
+  password: 'masterkey',
+});
+
+// or, with the default credentials / environment defaults:
+const db2 = await Firebird.attachAsync('unix:///run/firebird/firebird.sock:employee');
+```
+
+`host`, `port`, `ipFamily` and the TCP keepalive options are ignored when
+`socketPath` is set. Events work too: the server opens a second socket
+(`fb_event.<pid>.<n>`) in the directory of the main one, and the driver
+connects to that name in the directory of *its* `socketPath`, so a socket
+bind-mounted from a container under a different path still works. The
+client needs permission to connect to both sockets (directory group or the
+server's umask).
 
 ### Traditional connection strings (old style)
 

@@ -338,3 +338,15 @@ D2. **Error messages and `GDSCode` for Firebird 5.0.x/6 codes** ✅ Implemented 
      - `scripts/generate-messages.mjs` regenerates `src/firebird.msg.json` (2648 messages) and `GDSCode` (1570 constants) from Firebird's `impl/msg/*.h`.
      - An unknown code reads `Unknown error <gdscode>: <params>`.
 
+D3. **Re-prepare on `isc_old_format`** ✅ Implemented ([#468](https://github.com/hgourvest/node-firebird/pull/468))
+   - **Problem (confirmed):** with `statementCacheSize`, any DDL on a table or view, from any connection, made the next run of each affected cached statement fail on Firebird 6 with "Statement format outdated, need to be reprepared".
+   - **Deliverables:**
+     - `query`/`execute` (streaming included) and `executeBatch` drop the outdated statement and any idle cached copy, then prepare and run it again, once.
+     - The server checks the format before anything runs, so DML is never applied twice.
+
+D4. **Unix domain sockets (Firebird 6, [firebird#9033](https://github.com/FirebirdSQL/firebird/pull/9034))** ✅ Implemented
+   - **Deliverables:**
+     - A `socketPath` option and Firebird's `unix://<socket path>:<database>` connection string, for databases and services.
+     - Events use the server's per-channel socket (`fb_event.<pid>.<n>`), resolved in the directory of the client's `socketPath`, so container bind mounts work.
+     - Live tests in `test/unix-socket.js` run when `FIREBIRD_SOCKET` is set. Mock-server tests cover attach and event-path resolution.
+
