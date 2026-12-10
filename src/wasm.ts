@@ -14,7 +14,7 @@ import fs from 'fs';
 import path from 'path';
 import { fromCallback, toError, type Callback, type SimpleCallback } from './callback';
 import Const from './wire/const';
-import { escape } from './utils';
+import { buildSchemaSearchPath, escape } from './utils';
 import { parseNamedPlaceholders } from './named-params';
 import { makeSqlTag, type SqlTag } from './sql-template';
 import { resolveKeyTransform, setCell } from './wire/xsqlvar';
@@ -59,6 +59,10 @@ const SQL_TYPE_TIME = 560;
 const SQL_TYPE_DATE = 570;
 const SQL_INT64 = 580;
 const SQL_INT128 = 32752;
+const SQL_TIMESTAMP_TZ_EX = 32748;
+const SQL_TIME_TZ_EX = 32750;
+const SQL_TIMESTAMP_TZ = 32754;
+const SQL_TIME_TZ = 32756;
 
 const SQL_TYPE_NAMES: Record<number, string> = {
     [SQL_VARYING]: 'VARYING',
@@ -73,6 +77,10 @@ const SQL_TYPE_NAMES: Record<number, string> = {
     [SQL_TYPE_DATE]: 'DATE',
     [SQL_INT64]: 'INT64',
     [SQL_INT128]: 'INT128',
+    [SQL_TIMESTAMP_TZ_EX]: 'TIMESTAMP_TZ_EX',
+    [SQL_TIME_TZ_EX]: 'TIME_TZ_EX',
+    [SQL_TIMESTAMP_TZ]: 'TIMESTAMP_TZ',
+    [SQL_TIME_TZ]: 'TIME_TZ',
 };
 
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
@@ -145,6 +153,15 @@ interface EngineEntry {
     paramTypes: Map<string, number[]>;
     /** Single-writer lock, see acquireWriteLock(). */
     writeLock: WriteLock;
+    /**
+     * The engine runs one session for every attachment to the database, so
+     * a connection's searchPath / defaultSchema is applied to that session
+     * before each of its statements: this is the path set last, `null` for
+     * the server default.
+     */
+    searchPath: string | null;
+    /** Whether the engine has time zone region data (else regions act as UTC). */
+    zoneRegions: boolean;
     closed: boolean;
 }
 
@@ -226,8 +243,15 @@ async function openEngine(opts: any, mode: OpenMode): Promise<EngineEntry> {
     // file-backed database runs on an in-memory image of the .fdb file.
     const engineName = file ? `${WASM_MEMORY_PREFIX}node-firebird-${process.pid}-${++engineSeq}` : key;
     const fb = new mod.FirebirdBrowser(engineName, fbOptions);
+    let zoneRegions = true;
     try {
         await fb.query('SELECT 1 FROM RDB$DATABASE');
+        try {
+            // fails when the engine was built without ICU time zone data
+            await fb.query('SELECT RDB$TIME_ZONE_UTIL.DATABASE_VERSION() FROM RDB$DATABASE');
+        } catch {
+            zoneRegions = false;
+        }
     } catch (err) {
         try {
             await fb.close();
@@ -246,6 +270,8 @@ async function openEngine(opts: any, mode: OpenMode): Promise<EngineEntry> {
         persistChain: Promise.resolve(),
         paramTypes: new Map(),
         writeLock: { held: false, waiters: [] },
+        searchPath: null,
+        zoneRegions,
         closed: false,
     };
     engines.set(key, entry);
@@ -356,7 +382,18 @@ function pad(n: number, width = 2): string {
     return String(n).padStart(width, '0');
 }
 
+function isTimeZoneType(type: number | undefined): boolean {
+    return type === SQL_TIMESTAMP_TZ || type === SQL_TIMESTAMP_TZ_EX || type === SQL_TIME_TZ || type === SQL_TIME_TZ_EX;
+}
+
 function formatDateParam(d: Date, type: number | undefined): string {
+    if (isTimeZoneType(type)) {
+        // the instant itself, as the wire protocol sends it, whatever the session time zone
+        const iso = d.toISOString(); // YYYY-MM-DDTHH:MM:SS.mmmZ (or ±YYYYYY-...)
+        const t = iso.indexOf('T');
+        const time = iso.slice(t + 1, -1) + ' UTC';
+        return type === SQL_TIME_TZ || type === SQL_TIME_TZ_EX ? time : iso.slice(0, t) + ' ' + time;
+    }
     const date = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
     const time = pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()) + '.' + pad(d.getMilliseconds(), 3);
     if (type === SQL_TYPE_DATE) return date;
@@ -384,6 +421,86 @@ function parseDateParts(text: string): Date | string {
     const date = new Date(Number(y), Number(mo) - 1, Number(d), Number(h || 0), Number(mi || 0), Number(s || 0), ms);
     if (Number(y) < 100) date.setFullYear(Number(y));
     return date;
+}
+
+/* Offsets of IANA time zone regions, through Intl (cached formatter per zone). */
+const zoneFormats = new Map<string, Intl.DateTimeFormat | null>();
+
+function zoneFormat(zone: string): Intl.DateTimeFormat | null {
+    let fmt = zoneFormats.get(zone);
+    if (fmt === undefined) {
+        try {
+            fmt = new Intl.DateTimeFormat('en-US', {
+                timeZone: zone,
+                hourCycle: 'h23',
+                year: 'numeric',
+                month: 'numeric',
+                day: 'numeric',
+                hour: 'numeric',
+                minute: 'numeric',
+                second: 'numeric',
+            });
+        } catch {
+            fmt = null; // a region this runtime's ICU does not know
+        }
+        zoneFormats.set(zone, fmt);
+    }
+    return fmt;
+}
+
+/** Offset in ms of `zone` (a region name or ±HH:MM) at the UTC instant `ms`. */
+function zoneOffset(zone: string, ms: number): number | null {
+    const m = /^([+-])(\d{1,2}):?(\d{2})$/.exec(zone);
+    if (m) {
+        const off = (Number(m[2]) * 60 + Number(m[3])) * 60000;
+        return m[1] === '-' ? -off : off;
+    }
+    if (zone === 'UTC' || zone === 'GMT') return 0;
+    const fmt = zoneFormat(zone);
+    if (!fmt) return null;
+    const p: Record<string, number> = {};
+    for (const part of fmt.formatToParts(new Date(ms))) {
+        if (part.type !== 'literal' && part.type !== 'era') p[part.type] = Number(part.value);
+    }
+    const wall = new Date(0);
+    wall.setUTCFullYear(p.year, p.month - 1, p.day);
+    wall.setUTCHours(p.hour, p.minute, p.second, 0);
+    return wall.getTime() - (ms - (((ms % 1000) + 1000) % 1000));
+}
+
+/** The UTC instant of wall-clock time `wall` (ms, as if UTC) in `zone`. */
+function wallToInstant(wall: number, zone: string): number | null {
+    const first = zoneOffset(zone, wall);
+    if (first === null) return null;
+    const guess = wall - first;
+    const second = zoneOffset(zone, guess);
+    return second === null || second === first ? guess : wall - second;
+}
+
+/**
+ * TIMESTAMP / TIME WITH TIME ZONE arrive as text with the zone
+ * ('2024-03-10T12:34:56.7890 Europe/Bucharest', '12:34:56.7890 +02:00'). The
+ * wire protocol gives the UTC instant as a Date (for TIME, on 1970-01-01
+ * UTC), whatever dateStrings says: so does this. A TIME in a zone region uses
+ * that region's offset on 2020-01-01, as Firebird does. A region is resolved
+ * through Intl, unless the engine itself has no time zone data (then it
+ * reads every region as UTC, and so must we to agree with it). Text that does
+ * not parse, or a region Intl does not know, is returned unchanged.
+ */
+function parseZoned(text: string, zoneRegions: boolean): Date | string {
+    const m = /^(?:(-?\d{4,})-(\d{2})-(\d{2})[T ])?(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,4}))? (\S+)$/.exec(text);
+    if (!m) return text;
+    const [, y, mo, d, h, mi, s, frac, zone] = m;
+    const ms = frac ? Math.floor(Number(frac.padEnd(4, '0')) / 10) : 0;
+    const wall = new Date(0);
+    wall.setUTCFullYear(y === undefined ? 2020 : Number(y), y === undefined ? 0 : Number(mo) - 1, y === undefined ? 1 : Number(d));
+    wall.setUTCHours(Number(h), Number(mi), Number(s), ms);
+    // an engine built without time zone data treats every region as UTC
+    const instant = zoneRegions || /^[+-]/.test(zone) ? wallToInstant(wall.getTime(), zone) : wall.getTime();
+    if (instant === null) return text;
+    if (y !== undefined) return new Date(instant);
+    const day = 86400000;
+    return new Date((((instant - Date.UTC(2020, 0, 1)) % day) + day) % day);
 }
 
 function wantsDateString(kind: string, options: any): boolean {
@@ -418,7 +535,7 @@ interface Converter {
     (value: any): any;
 }
 
-function buildConverters(fields: any[], options: any): Array<Converter | null> {
+function buildConverters(fields: any[], options: any, zoneRegions: boolean): Array<Converter | null> {
     const mode = (options && options.numericMode) || Const.NUMERIC_MODE_LOSSY;
     return fields.map((f) => {
         const type = f.type;
@@ -439,6 +556,11 @@ function buildConverters(fields: any[], options: any): Array<Converter | null> {
                 return wantsDateString('TIMESTAMP', options)
                     ? (v: any) => String(v).replace('T', ' ')
                     : (v: any) => parseDateParts(v);
+            case SQL_TIMESTAMP_TZ:
+            case SQL_TIMESTAMP_TZ_EX:
+            case SQL_TIME_TZ:
+            case SQL_TIME_TZ_EX:
+                return (v: any) => (typeof v === 'string' ? parseZoned(v, zoneRegions) : v);
             case SQL_BLOB:
                 if (f.subType === 1) return null;
                 return (v: any) => (v instanceof Uint8Array ? Buffer.from(v.buffer, v.byteOffset, v.byteLength) : v);
@@ -460,14 +582,14 @@ function transformKey(rawKey: string, lowercaseKeys: boolean, transformFn?: (k: 
     return key;
 }
 
-function shapeRows(result: any, asObject: boolean, options: any, queryOptions?: QueryOptions): any[] {
+function shapeRows(result: any, asObject: boolean, options: any, queryOptions: QueryOptions | undefined, zoneRegions: boolean): any[] {
     const fields: any[] = result.fields || [];
     const rawRows: any[][] = result.rows || [];
     // per-query dateStrings overrides the connection option, as on the wire backend
     const converters = buildConverters(fields,
         queryOptions && queryOptions.dateStrings !== undefined
             ? { ...options, dateStrings: queryOptions.dateStrings }
-            : options);
+            : options, zoneRegions);
     const lowercaseKeys = Boolean(options && options.lowercase_keys);
     const transformFn = resolveKeyTransform(queryOptions, options);
     const keys = fields.map((f) => transformKey(f.name, lowercaseKeys, transformFn));
@@ -644,6 +766,7 @@ async function runStatement(
     asObject: boolean,
     options: QueryOptions | undefined
 ): Promise<{ value: any; rows: number; isSelect: boolean; wrote: boolean }> {
+    await db._applySearchPath();
     const { sql, values } = await db._prepareParams(query, params, options);
     const kind = classify(sql);
     const withMeta = Boolean(options && (options as any).withMeta);
@@ -670,7 +793,7 @@ async function runStatement(
         }
 
         const result = await executor.query(sql, values, { rowMode: 'array' });
-        const rows = shapeRows(result, asObject, db.options, options);
+        const rows = shapeRows(result, asObject, db.options, options, db._zoneRegions());
         const isSelect = kind === 'select' || kind === 'block';
         let value: any;
         if (withMeta) {
@@ -1038,6 +1161,25 @@ export class WasmDatabase extends Events.EventEmitter {
         if (isNoWait(txOptions)) return 0;
         const t = this.options && this.options.wasmLockTimeout;
         return typeof t === 'number' && t >= 0 ? t : DEFAULT_LOCK_TIMEOUT;
+    }
+
+    _zoneRegions(): boolean {
+        return this._entry.zoneRegions;
+    }
+
+    /** Point the shared engine session at this connection's search path. */
+    async _applySearchPath(): Promise<void> {
+        const wanted = buildSchemaSearchPath(this.options);
+        const entry = this._entry;
+        if (wanted === entry.searchPath) return;
+        try {
+            await entry.fb.query('SET SEARCH_PATH TO ' + (wanted || 'PUBLIC'));
+        } catch (err) {
+            throw normalizeWasmError(err);
+        }
+        entry.searchPath = wanted;
+        // parameter types were described under the old path
+        entry.paramTypes.clear();
     }
 
     _paramTypes(): Map<string, number[]> {

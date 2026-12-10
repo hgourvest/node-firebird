@@ -228,5 +228,90 @@ describe('Optional embedded WebAssembly engine (firebird-wasm)', () => {
             await reopened.dropAsync();
             expect(fs.existsSync(file)).toBe(false);
         }, 60000);
+
+        // The engine's own UTC rendering of a zoned value, as a Date.
+        const engineUtc = async (value, type) => {
+            const [row] = await db.queryAsync(
+                `SELECT CAST(? AS ${type}) AS V,
+                        CAST(CAST(? AS ${type}) AT TIME ZONE 'UTC' AS VARCHAR(60)) AS U
+                   FROM RDB$DATABASE`, [value, value]);
+            const u = row.U.replace(' UTC', '');
+            const iso = type.startsWith('TIME ') ? `1970-01-01T${u}` : u.replace(' ', 'T');
+            return { value: row.V, expected: new Date(iso.slice(0, 23) + 'Z') };
+        };
+
+        test('TIMESTAMP WITH TIME ZONE values are Dates of the instant the engine stores', async () => {
+            for (const text of [
+                '2024-01-01 00:00:00.0000 -03:00',
+                '2024-06-30 23:59:59.1234 +05:30',
+                '0050-01-01 00:00:00 +01:00',
+                '2024-03-10 12:34:56.789 Europe/Bucharest',
+                '2024-11-03 01:30:00 America/New_York',
+            ]) {
+                const { value, expected } = await engineUtc(text, 'TIMESTAMP WITH TIME ZONE');
+                expect(value).toBeInstanceOf(Date);
+                expect(value.toISOString()).toBe(expected.toISOString());
+            }
+        });
+
+        test('TIME WITH TIME ZONE values are Dates on 1970-01-01 UTC, as on the wire protocol', async () => {
+            for (const text of ['01:00:00 +03:00', '23:30:00.5 -02:00', '12:34:56.789 Europe/Bucharest']) {
+                const { value, expected } = await engineUtc(text, 'TIME WITH TIME ZONE');
+                expect(value).toBeInstanceOf(Date);
+                expect(value.toISOString()).toBe(expected.toISOString());
+            }
+            // dateStrings does not apply to zoned types, as on the wire protocol
+            const [row] = await db.queryAsync(
+                "SELECT CAST('10:00:00 +00:00' AS TIME WITH TIME ZONE) AS T FROM RDB$DATABASE", [], { dateStrings: true });
+            expect(row.T).toEqual(new Date(Date.UTC(1970, 0, 1, 10)));
+        });
+
+        test('Date parameters of zoned types bind the instant, whatever the session time zone', async () => {
+            await db.queryAsync('CREATE TABLE WASM_TZ (TS TIMESTAMP WITH TIME ZONE, T TIME WITH TIME ZONE)');
+            const at = new Date(Date.UTC(2024, 5, 1, 10, 20, 30, 456));
+            await db.queryAsync("SET TIME ZONE '+07:00'");
+            try {
+                await db.queryAsync('INSERT INTO WASM_TZ VALUES (?, ?)', [at, at]);
+                const [row] = await db.queryAsync(
+                    "SELECT TS, T, CAST(TS AT TIME ZONE 'UTC' AS VARCHAR(60)) AS U FROM WASM_TZ");
+                expect(row.TS.toISOString()).toBe('2024-06-01T10:20:30.456Z');
+                expect(row.T.toISOString()).toBe('1970-01-01T10:20:30.456Z');
+                expect(row.U).toBe('2024-06-01 10:20:30.4560 UTC');
+            } finally {
+                await db.queryAsync('SET TIME ZONE LOCAL');
+            }
+        });
+
+        test('searchPath and defaultSchema apply to each connection of the shared engine', async () => {
+            const name = 'memory://node-firebird-search-path';
+            const admin = await Firebird.attachAsync({ wasm: true, database: name });
+            await admin.queryAsync('CREATE SCHEMA APP_A');
+            await admin.queryAsync('CREATE SCHEMA APP_B');
+            await admin.queryAsync('CREATE TABLE APP_A.ITEMS (WHO VARCHAR(10))');
+            await admin.queryAsync('CREATE TABLE APP_B.ITEMS (WHO VARCHAR(10))');
+            await admin.queryAsync("INSERT INTO APP_A.ITEMS VALUES ('a')");
+            await admin.queryAsync("INSERT INTO APP_B.ITEMS VALUES ('b')");
+
+            const a = await Firebird.attachAsync({ wasm: true, database: name, defaultSchema: 'APP_A' });
+            const b = await Firebird.attachAsync({ wasm: true, database: name, searchPath: ['APP_B', 'PUBLIC'] });
+            try {
+                const current = 'SELECT CURRENT_SCHEMA AS S FROM RDB$DATABASE';
+                expect(await a.queryAsync('SELECT WHO FROM ITEMS')).toEqual([{ WHO: 'a' }]);
+                expect(await b.queryAsync('SELECT WHO FROM ITEMS')).toEqual([{ WHO: 'b' }]);
+                expect(await admin.queryAsync(current)).toEqual([{ S: 'PUBLIC' }]);
+                expect(await a.queryAsync(current)).toEqual([{ S: 'APP_A' }]);
+
+                const tx = await b.transactionAsync();
+                await tx.queryAsync("INSERT INTO ITEMS VALUES ('b2')");
+                expect(await a.queryAsync('SELECT COUNT(*) AS C FROM ITEMS')).toEqual([{ C: 1 }]);
+                expect(await tx.queryAsync('SELECT COUNT(*) AS C FROM ITEMS')).toEqual([{ C: 2 }]);
+                await tx.commitAsync();
+                expect(await admin.queryAsync('SELECT COUNT(*) AS C FROM APP_B.ITEMS')).toEqual([{ C: 2 }]);
+            } finally {
+                await a.detachAsync();
+                await b.detachAsync();
+                await admin.detachAsync();
+            }
+        });
     });
 });

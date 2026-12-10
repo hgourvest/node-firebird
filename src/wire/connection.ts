@@ -13,7 +13,7 @@ import ServiceManager from './service';
 import Database from './database';
 import Statement from './statement';
 import Transaction from './transaction';
-import { hasMessage, lookupMessages, noop, parseDate } from '../utils';
+import { buildSchemaSearchPath, hasMessage, lookupMessages, noop, parseDate } from '../utils';
 import { bindNamedParams, isNamedParamsObject } from '../named-params';
 import Socket from './socket';
 import {
@@ -132,36 +132,6 @@ function parseValueIfJson(value: unknown, options: InternalOptions | null | unde
  * `statementCacheSize` (new), or the legacy `cacheQuery`/`maxCachedQuery`
  * pair (which had no eviction; it now gets a bounded LRU). 0 = disabled.
  */
-/**
- * Build the isc_dpb_search_path value from the defaultSchema / searchPath
- * options (Firebird 6.0 / protocol 20+). There is no "default schema" DPB
- * tag in Firebird: CURRENT_SCHEMA is simply the first existing schema of
- * the search path, so defaultSchema is implemented by putting it at the
- * front of the list. When only defaultSchema is given, PUBLIC is kept as a
- * fallback so unqualified names outside the new schema still resolve (the
- * server always appends SYSTEM itself). Returns null when neither option
- * is set.
- */
-function buildSchemaSearchPath(options: InternalOptions): string | null {
-    var list: string[] = [];
-    if (options.searchPath) {
-        list = Array.isArray(options.searchPath)
-            ? options.searchPath.slice()
-            : String(options.searchPath).split(',').map(function(s: string) { return s.trim(); }).filter(Boolean);
-    }
-    var def = options.defaultSchema;
-    if (def) {
-        if (list.length === 0) {
-            // defaultSchema alone: keep PUBLIC as a fallback after it
-            list = def === 'PUBLIC' ? ['PUBLIC'] : [def, 'PUBLIC'];
-        } else {
-            // explicit searchPath: respect it, just move defaultSchema first
-            list = [def].concat(list.filter(function(s) { return s !== def; }));
-        }
-    }
-    return list.length ? list.join(',') : null;
-}
-
 function statementCacheLimit(options: InternalOptions): number {
     const size = options && options.statementCacheSize;
     if (size && size > 0) {
