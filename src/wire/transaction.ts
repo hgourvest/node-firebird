@@ -1,6 +1,16 @@
 import { doCallback, doError, fromCallback, type Callback, type SimpleCallback } from '../callback';
 import { parseNamedPlaceholders } from '../named-params';
 import { noop } from '../utils';
+import { GDSCode } from '../gdscodes';
+
+/**
+ * Firebird 6 shared metadata cache: "Statement format outdated, need to be
+ * reprepared". Raised when execute starts on a statement prepared before
+ * DDL changed an object it uses (e.g. a statementCacheSize cache entry).
+ */
+function isOldFormat(err: any): boolean {
+    return Boolean(err) && err.gdscode === GDSCode.OLD_FORMAT;
+}
 import Const from './const';
 import { makeSqlTag, type SqlTag } from '../sql-template';
 import { describeFields, parseRecordCounts } from './xsqlvar';
@@ -136,6 +146,20 @@ class Transaction {
         }
     }
 
+    /**
+     * Drop a statement Firebird reported as outdated (isc_old_format), and
+     * any idle cached copy of the same SQL, which is outdated too.
+     */
+    private discardStatement(statement: Statement): void {
+        statement._failed = true;
+        statement.release();
+        if (statement.query) {
+            var spare = this.connection.takeCachedStatement(statement.query);
+            if (spare)
+                this.connection.dropStatement(spare, undefined);
+        }
+    }
+
     /** Per-call options.namedPlaceholders overrides the connection option. */
     private namedPlaceholdersEnabled(options?: InternalQueryOptions): boolean {
         if (options && options.namedPlaceholders !== undefined)
@@ -239,7 +263,8 @@ class Transaction {
         }
 
         var self = this;
-        this.newStatement(query, function(err: any, statement?: Statement) {
+        var attempt = function(retried: boolean) {
+        self.newStatement(query, function(err: any, statement?: Statement) {
 
             if (err || !statement) {
                 doError(err, callback);
@@ -257,6 +282,13 @@ class Transaction {
 
             statement.execute(self, params, function(err: any, ret: any) {
                 if (err) {
+                    if (!retried && isOldFormat(err)) {
+                        // Firebird 6: the (cached) statement predates DDL on
+                        // an object it uses. Nothing ran: prepare it again.
+                        self.discardStatement(statement!);
+                        attempt(true);
+                        return;
+                    }
                     dropError(err);
                     return;
                 }
@@ -381,6 +413,8 @@ class Transaction {
 
             }, options);
         }, options);
+        };
+        attempt(false);
     }
 
     sequentially(query: string, params?: any, on?: any, callback?: any, options: InternalQueryOptions | boolean = {}): this {
@@ -524,20 +558,28 @@ class Transaction {
                 }
             };
         }
-        this.newStatement(query, function(err: any, statement?: Statement) {
-            if (err || !statement) {
-                doError(err, callback);
-                return;
-            }
+        var attempt = function(retried: boolean) {
+            self.newStatement(query, function(err: any, statement?: Statement) {
+                if (err || !statement) {
+                    doError(err, callback);
+                    return;
+                }
 
-            statement.executeBatch(self, rows, function(err: any, result: BatchResult) {
-                if (err)
-                    statement._failed = true;
-                statement.release();
-                if (callback)
-                    callback(err, result);
+                statement.executeBatch(self, rows, function(err: any, result: BatchResult) {
+                    if (err && !retried && isOldFormat(err)) {
+                        self.discardStatement(statement);
+                        attempt(true);
+                        return;
+                    }
+                    if (err)
+                        statement._failed = true;
+                    statement.release();
+                    if (callback)
+                        callback(err, result);
+                }, options);
             }, options);
-        }, options);
+        };
+        attempt(false);
     }
 
     executeBatchAsync(query: string, rows: QueryParams[], options?: BatchOptions & QueryOptions): Promise<BatchResult> {
