@@ -73,10 +73,8 @@ All items are done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#8-round-4-firebird-6-f
 ### E. Parity with pg 8.23, mysql2 3.26 and Postgres.js 4.3
 
 1. **Fewer round trips per query** (`pg` 8.23 pipelining, Postgres.js `sql.batch`)
-   - **Measured:** an autocommitted SELECT takes **5 round trips**: `op_transaction`, `op_prepare`, `op_execute`, `op_fetch`, then `op_free_statement` + `op_commit` sent together. With a cached statement it takes 4.
-   - **Deliverables:**
-     - Under lazy send, defer `op_execute` and send it with the first `op_fetch`, as `fbclient` does. That saves one round trip per SELECT.
-     - Look at `op_execute2` for singleton results.
+   - **Done:** a SELECT's first `op_fetch` now goes out with its `op_execute`, so an autocommitted SELECT takes 4 round trips instead of 5 (see [ROADMAP_DONE.md](ROADMAP_DONE.md#e-parity-with-pg-823-mysql2-326-and-postgresjs-43-completed-items)).
+   - **Left:** look at `op_execute2` for singleton results.
 
 2. **Skip the auth-plugin round trip** (`mysql2` 3.19)
    - **Problem:** node-firebird leads with Srp512. A server configured for Srp256 answers with a plugin switch, which costs an extra round trip on every new connection (seen in the debug trace).

@@ -377,3 +377,11 @@ D7. **Schema and savepoint notes** ✅ Implemented
      - The README documents that Firebird 6 refuses DDL while a user savepoint is active.
    - **Bug found on the way:** after `work` failed, `transaction.savepoint()` rolled back to the savepoint but never released it. The savepoint stayed active for the rest of the transaction, so on Firebird 6 every later DDL in that transaction failed. All three backends now release it after the rollback.
    - **Tests:** `test/tablespaces.js` (DDL and live `dropSchema`), `test/savepoints.js` (DDL under a savepoint) and `test/api-backends.js` (release after rollback, on all three backends).
+
+### E. Parity with pg 8.23, mysql2 3.26 and Postgres.js 4.3 (completed items)
+
+E1. **Fewer round trips per query** ✅ Implemented (first part)
+   - **Change:** the wire backend sends a SELECT's first `op_fetch` right behind its `op_execute`, as fbclient does under lazy send. The server answers both in order, and `fetchAll` takes that first batch. An autocommitted SELECT now takes 4 round trips instead of 5: `op_transaction`, `op_prepare`, `op_execute` + `op_fetch`, then `op_free_statement` + `op_commit`. Scrollable cursors are left as they were.
+   - **Measured** through a proxy adding 10 ms each way (Firebird 6): a 1-row SELECT went from 108 ms to 87 ms, and a 1000-row SELECT from 217 ms to 197 ms.
+   - **Failures:** if `op_execute` fails, the server rejects the pipelined fetch too. Only the execute error is reported, and the connection and transaction stay usable. An error in the fetch is reported as before.
+   - **Tests:** `test/pipelined-fetch.js`.

@@ -284,6 +284,12 @@ class Transaction {
                 doCallback(err, callback);
             }
 
+            // A SELECT's first op_fetch can travel with its op_execute (one
+            // round trip fewer); fetchAll below consumes that batch.
+            statement._prefetchNext = (statement.type === Const.isc_info_sql_stmt_select ||
+                statement.type === Const.isc_info_sql_stmt_select_for_upd) &&
+                !(options && typeof options === 'object' && (options as any).scrollable);
+
             statement.execute(self, params, function(err: any, ret: any) {
                 if (err) {
                     if (!retried && isOldFormat(err)) {
