@@ -108,6 +108,24 @@ function requireNativeDriver(): any {
     return mod;
 }
 
+/**
+ * Rows affected by the last execution of a prepared native statement
+ * (IStatement::getAffectedRecords), 0 when the client cannot tell.
+ */
+async function affectedRecords(stmt: any): Promise<number> {
+    const handle = stmt && stmt.statementHandle;
+    const client = stmt && stmt.attachment && stmt.attachment.client;
+    if (!handle || typeof handle.getAffectedRecordsAsync !== 'function' || !client) {
+        return 0;
+    }
+    try {
+        const n = await client.statusAction((status: any) => handle.getAffectedRecordsAsync(status));
+        return Number(n) || 0;
+    } catch {
+        return 0;
+    }
+}
+
 let sharedNativeClient: any = null;
 
 function ensureFirebirdLockPermissions(): void {
@@ -454,7 +472,7 @@ export class NativeTransaction {
                     resultValue = {
                         rows: [],
                         fields: [],
-                        affectedRows: 0,
+                        affectedRows: await affectedRecords(stmt),
                         warnings: [],
                     };
                 } else {

@@ -2661,6 +2661,13 @@ if (Firebird.hasNativeDriver()) {
 
 You can also use the `Firebird.native` namespace directly (`Firebird.native.attachAsync(options)`, `Firebird.native.createAsync(options)`, `Firebird.native.pool(max, options)`), or pass `?native=true` in a `firebird://` connection URI.
 
+`test/api-backends.js` runs the same API scenarios on the wire, native and WASM backends in CI. The native backend still differs from the wire protocol in a few ways:
+
+- `node-firebird-driver-native` reads every `SMALLINT`, `INTEGER`, `BIGINT` and `NUMERIC` column as `DOUBLE PRECISION`. Values beyond 2^53 lose precision, and `numericMode` has no effect.
+- Errors carry the engine message but no `gdscode`.
+- `dateStrings` is not supported. `DATE`, `TIME` and `TIMESTAMP` are always `Date` objects.
+- Binary BLOBs are `Buffer`s, as on the WASM backend. On the wire backend they are reader functions.
+
 ### Embedded WebAssembly engine (`firebird-wasm`)
 
 [`firebird-wasm`](https://www.npmjs.com/package/firebird-wasm) is the Firebird engine compiled to
