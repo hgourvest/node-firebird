@@ -103,6 +103,18 @@ export type NumericMode = 'lossy' | 'safe' | 'string';
 /** Temporal SQL types selectable in the `dateStrings` option. */
 export type DateStringType = 'DATE' | 'TIME' | 'TIMESTAMP';
 
+/** A table locked when the transaction starts (SQL `RESERVING`). */
+export type TableReservation = {
+    /** Table name as stored in the metadata: upper case unless created quoted. */
+    table: string;
+    /** Firebird 6+: the table's schema. Without it the server resolves the name through the search path. */
+    schema?: string;
+    /** `'read'` (default) or `'write'`. */
+    mode?: 'read' | 'write';
+    /** `'shared'` (default), `'protected'` or `'exclusive'`. */
+    lock?: 'shared' | 'protected' | 'exclusive';
+};
+
 export type TransactionOptions = {
     autoCommit?: boolean;
     autoUndo?: boolean;
@@ -111,6 +123,18 @@ export type TransactionOptions = {
     readOnly?: boolean;
     wait?: boolean;
     waitTimeout?: number;
+    /**
+     * Firebird 4+: start a SNAPSHOT transaction that sees the database as of
+     * this snapshot number, e.g. one read with
+     * `RDB$GET_CONTEXT('SYSTEM', 'SNAPSHOT_NUMBER')` in another transaction.
+     * Implies `ISOLATION_REPEATABLE_READ` when `isolation` is not given.
+     * Wire backend only.
+     */
+    snapshotNumber?: number | bigint | string;
+    /** Firebird 5+: release temporary BLOB ids as soon as they are used. Wire backend only. */
+    autoReleaseTempBlobId?: boolean;
+    /** Tables to lock when the transaction starts (SQL `RESERVING`). Wire backend only. */
+    reserving?: TableReservation[];
 };
 
 /** Result of an executeBatch call (Firebird 4 batch API, protocol 16+). */

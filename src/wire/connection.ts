@@ -197,6 +197,36 @@ function applyTypeCast(options: InternalOptions, meta: Partial<Xsql.SQLVarBase>,
  *
  ***************************************/
 
+const LOCK_TYPES: Record<string, number> = {
+    shared: Const.isc_tpb_shared,
+    protected: Const.isc_tpb_protected,
+    exclusive: Const.isc_tpb_exclusive,
+};
+
+/**
+ * SQL RESERVING as TPB items: lock_read/lock_write with the table name,
+ * then (Firebird 6) lock_table_schema with its schema, then the lock type.
+ */
+function addTableReservations(blr: BlrWriter, reserving: TransactionOptions['reserving']): void {
+    if (!reserving)
+        return;
+    for (var i = 0; i < reserving.length; i++) {
+        var r = reserving[i];
+        if (!r || typeof r.table !== 'string' || r.table === '')
+            throw new TypeError('reserving[' + i + '].table must be a table name');
+        var mode = r.mode || 'read';
+        if (mode !== 'read' && mode !== 'write')
+            throw new TypeError("reserving[" + i + "].mode must be 'read' or 'write'");
+        var lock = LOCK_TYPES[r.lock || 'shared'];
+        if (lock === undefined)
+            throw new TypeError("reserving[" + i + "].lock must be 'shared', 'protected' or 'exclusive'");
+        blr.addString(mode === 'write' ? Const.isc_tpb_lock_write : Const.isc_tpb_lock_read, r.table, Const.DEFAULT_ENCODING);
+        if (r.schema)
+            blr.addString(Const.isc_tpb_lock_table_schema, r.schema, Const.DEFAULT_ENCODING);
+        blr.addByte(lock);
+    }
+}
+
 class Connection {
     static decodeResponse: typeof decodeResponse;
     static fetch_blob_async_transaction: typeof fetch_blob_async_transaction;
@@ -1397,8 +1427,12 @@ class Connection {
             };
         }
     
+        // A snapshot number only applies to SNAPSHOT isolation.
+        if (options && options.snapshotNumber != null && !options.isolation)
+            options = Object.assign({}, options, { isolation: Const.ISOLATION_REPEATABLE_READ });
+
         // Default options
-        var resolvedOptions: Required<TransactionOptions> = Object.assign({
+        var resolvedOptions: TransactionOptions & Required<Omit<TransactionOptions, 'snapshotNumber' | 'autoReleaseTempBlobId' | 'reserving'>> = Object.assign({
             autoCommit: false,
             autoUndo: true,
             isolation: Const.ISOLATION_READ_COMMITTED,
@@ -1455,16 +1489,26 @@ class Connection {
         if (resolvedOptions.ignoreLimbo) {
             blr.addByte(Const.isc_tpb_ignore_limbo);
         }
-        // TODO
-        /*if (options.lock.length) {
-            for (let table of options.lock) {
-                const lockMode = table.write ? Const.isc_tpb_lock_write : Const.isc_tpb_lock_read;
-                const lockType = table.protected ? Const.isc_tpb_protected : Const.isc_tpb_shared;
-    
-                blr.addString(lockMode, table.table || table, Const.DEFAULT_ENCODING);
-                blr.addByte(lockType);
+        if (resolvedOptions.autoReleaseTempBlobId) {
+            blr.addByte(Const.isc_tpb_auto_release_temp_blobid);
+        }
+        try {
+            if (resolvedOptions.snapshotNumber != null) {
+                var snapshot = BigInt(resolvedOptions.snapshotNumber);
+                if (snapshot <= 0n || snapshot > 0xFFFFFFFFFFFFFFFFn)
+                    throw new RangeError('snapshotNumber must be a positive 64-bit integer');
+                blr.addByte(Const.isc_tpb_at_snapshot_number);
+                blr.addByte(8);
+                var snapshotBytes = Buffer.alloc(8);
+                snapshotBytes.writeBigUInt64LE(snapshot);
+                blr.addBytes(snapshotBytes);
             }
-        }*/
+            addTableReservations(blr, resolvedOptions.reserving);
+        } catch (e) {
+            this._pending.pop();
+            doError(e as Error, callback);
+            return this;
+        }
     
         msg.addInt(Const.op_transaction);
         msg.addInt(this.dbhandle!);

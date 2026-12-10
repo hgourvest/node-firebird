@@ -14,7 +14,7 @@ import fs from 'fs';
 import path from 'path';
 import { fromCallback, toError, type Callback, type SimpleCallback } from './callback';
 import Const from './wire/const';
-import { buildSchemaSearchPath, escape } from './utils';
+import { buildSchemaSearchPath, escape, wireOnlyTransactionOptions } from './utils';
 import { parseNamedPlaceholders } from './named-params';
 import { makeSqlTag, type SqlTag } from './sql-template';
 import { resolveKeyTransform, setCell } from './wire/xsqlvar';
@@ -1269,6 +1269,12 @@ export class WasmDatabase extends Events.EventEmitter {
         if (typeof options === 'function') {
             callback = options;
             options = undefined;
+        }
+        const wireOnly = wireOnlyTransactionOptions(options);
+        if (wireOnly.length) {
+            const err = new Error(wireOnly.join(', ') + ' not supported by the WASM backend; use the wire backend');
+            process.nextTick(() => { if (callback) (callback as any)(err); });
+            return this;
         }
         const wasmTxOpts = mapTransactionOptions(options);
         const diagStart = hasTransactionSubscribers() ? nowMs() : 0;

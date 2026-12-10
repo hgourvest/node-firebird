@@ -74,6 +74,12 @@ export const ISOLATION_REPEATABLE_READ: number[] = Const.ISOLATION_REPEATABLE_RE
  */
 export const ISOLATION_SERIALIZABLE: number[] = Const.ISOLATION_SERIALIZABLE;
 export const ISOLATION_READ_COMMITTED_READ_ONLY: number[] = Const.ISOLATION_READ_COMMITTED_READ_ONLY;
+/**
+ * Firebird 4+: READ COMMITTED READ CONSISTENCY. Each statement sees one
+ * consistent snapshot of committed data. On Firebird 4+ servers with the
+ * default `ReadConsistency = 1` every READ COMMITTED transaction runs this way.
+ */
+export const ISOLATION_READ_COMMITTED_READ_CONSISTENCY: number[] = Const.ISOLATION_READ_COMMITTED_READ_CONSISTENCY;
 
 // Database Parameter Buffer (DPB) constants
 export const isc_dpb_version1: number = Const.isc_dpb_version1;
