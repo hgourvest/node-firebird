@@ -37,8 +37,8 @@ npm install node-firebird
 ```
 
 The driver is pure JavaScript at runtime — no native addons and no runtime
-dependencies. Node.js 20 or newer is supported (CI runs on Node 20, 22, 24
-and 26 against Firebird 3, 4, 5 and 6).
+dependencies. CI runs on Node.js 22, 24 and 26 against Firebird 3, 4, 5 and
+6. Node.js 20 reached end of life in April 2026 and is no longer tested.
 
 ## Usage
 
