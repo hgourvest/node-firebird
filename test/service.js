@@ -127,10 +127,20 @@ describe('Test Service', () => {
         }
 
         it('should set dialect', async () => {
-            await testProperty(
-              'setDialect', [DATABASE.database, 1],
-              RegExp.prototype.test.bind(/Database dialect\s*1/)
-            );
+            try {
+                await testProperty(
+                  'setDialect', [DATABASE.database, 1],
+                  RegExp.prototype.test.bind(/Database dialect\s*1/)
+                );
+            } finally {
+                // The suite runs with isolate: false, so every file shares this
+                // database: put it back to dialect 3, or a later file's BIGINT
+                // DDL fails with "Database SQL dialect 1 does not support ...".
+                await testProperty(
+                  'setDialect', [DATABASE.database, 3],
+                  RegExp.prototype.test.bind(/Database dialect\s*3/)
+                );
+            }
         });
 
         it('should set sweep interval', async () => {

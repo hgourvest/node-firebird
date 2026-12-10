@@ -13,7 +13,7 @@ import ServiceManager from './service';
 import Database from './database';
 import Statement from './statement';
 import Transaction from './transaction';
-import { lookupMessages, noop, parseDate } from '../utils';
+import { hasMessage, lookupMessages, noop, parseDate } from '../utils';
 import Socket from './socket';
 import {
     hasTransactionSubscribers,
@@ -696,7 +696,7 @@ class Connection {
                         for (const w of warnings) {
                             if (w.message === undefined) {
                                 w.message = lookupMessages([w]);
-                                if (!w.message || w.message === 'Unknow error') {
+                                if (!hasMessage(w.gdscode)) {
                                     // codes newer than the bundled firebird.msg:
                                     // still say something actionable
                                     w.message = 'Firebird warning ' + w.gdscode +

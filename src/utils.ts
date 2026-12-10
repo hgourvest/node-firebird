@@ -132,11 +132,17 @@ export const batchResultToError = (result: { errors: { error: any }[]; errorReco
     return err;
 };
 
+/** Whether the bundled message table has a text for this gdscode. */
+export const hasMessage = (gdscode: number): boolean => MessagesError[gdscode] !== undefined;
+
 export const lookupMessages = (status: FbStatusItem[]): string => {
     const messages = status.map((item) => {
         let text = MessagesError[item.gdscode];
         if (text === undefined) {
-            return 'Unknow error';
+            // A code newer than the bundled table (scripts/generate-messages.mjs):
+            // still name it, with its parameters, so it can be looked up.
+            return 'Unknown error ' + item.gdscode +
+                (item.params !== undefined && item.params.length ? ': ' + item.params.join(', ') : '');
         }
         if (item.params !== undefined) {
             item.params.forEach((param, i) => {
