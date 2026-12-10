@@ -105,6 +105,23 @@ describe('named-params.bindNamedParams', () => {
     it('does not read inherited properties', () => {
         expect(() => bindNamedParams(['toString'], {})).toThrow(/toString/);
     });
+
+    it('matches upper-cased server names case-insensitively', () => {
+        expect(bindNamedParams(['ID', 'NAME'], { id: 1, Name: 'x' }, true)).toEqual([1, 'x']);
+    });
+
+    it('prefers an exact key over a case-insensitive one', () => {
+        expect(bindNamedParams(['ID'], { id: 1, ID: 2 }, true)).toEqual([2]);
+        expect(bindNamedParams(['Id'], { id: 1, Id: 2 }, true)).toEqual([2]);
+    });
+
+    it('rejects keys that differ only in case when no key matches exactly', () => {
+        expect(() => bindNamedParams(['ID'], { id: 1, Id: 2 }, true)).toThrow(/Ambiguous/);
+    });
+
+    it('stays case-sensitive for client-side names', () => {
+        expect(() => bindNamedParams(['ID'], { id: 1 })).toThrow(/Missing value/);
+    });
 });
 
 describe('named-params.isNamedParamsObject', () => {

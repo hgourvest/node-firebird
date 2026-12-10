@@ -385,12 +385,16 @@ describe('Firebird 6.0 — SQL Schemas support', function () {
             }
         });
 
-        it('DESCRIBE_WITH_SCHEMA should be exactly 1 element longer than DESCRIBE', function () {
-            assert.strictEqual(
-                Const.DESCRIBE_WITH_SCHEMA.length,
-                Const.DESCRIBE.length + 1,
-                'DESCRIBE_WITH_SCHEMA should differ from DESCRIBE by exactly 1 item'
-            );
+        it('DESCRIBE_WITH_SCHEMA adds only the relation schema and the parameter names', function () {
+            // Protocol 20 asks for isc_info_sql_relation_schema in the select
+            // section and isc_info_sql_field (Firebird 6 named parameters) in
+            // the bind section; everything else matches DESCRIBE.
+            const bind = Const.DESCRIBE_WITH_SCHEMA.indexOf(Const.isc_info_sql_bind);
+            const expected = Const.DESCRIBE_WITH_SCHEMA.filter((b, i) =>
+                b !== Const.isc_info_sql_relation_schema &&
+                !(i > bind && b === Const.isc_info_sql_field));
+            assert.deepStrictEqual(expected, Const.DESCRIBE);
+            assert.strictEqual(Const.DESCRIBE_WITH_SCHEMA.length, Const.DESCRIBE.length + 2);
         });
 
         it('isc_info_sql_relation_schema appears exactly once in DESCRIBE_WITH_SCHEMA', function () {

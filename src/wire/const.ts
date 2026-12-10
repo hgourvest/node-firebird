@@ -532,7 +532,19 @@ const common = {
     isc_info_data_not_ready         : 4,
     isc_info_length                 : 126,
     isc_info_flag_end               : 127,
+    fb_info_features                : 141, // Firebird 4+: list of fb_feature_* bytes
     fb_info_parallel_workers        : 149,
+};
+
+// fb_info_features values (firebird/impl/inf_pub.h)
+const features = {
+    fb_feature_multi_statements     : 1,
+    fb_feature_multi_transactions   : 2,
+    fb_feature_named_parameters     : 3, // Firebird 6: DSQL parses :name itself
+    fb_feature_session_reset        : 4,
+    fb_feature_read_consistency     : 5,
+    fb_feature_statement_timeout    : 6,
+    fb_feature_statement_long_life  : 7,
 };
 
 /*************************************/
@@ -681,6 +693,9 @@ const DESCRIBE_WITH_SCHEMA = [
     sqlInfo.isc_info_sql_sub_type,
     sqlInfo.isc_info_sql_scale,
     sqlInfo.isc_info_sql_length,
+    // Firebird 6 (#9204): the name of a :name parameter. Empty for "?"
+    // and on servers without server-side named parameters.
+    sqlInfo.isc_info_sql_field,
     sqlInfo.isc_info_sql_describe_end
 ];
 
@@ -927,6 +942,7 @@ const Const = Object.freeze({
     ...cancelKind,
     ...cnct,
     ...common,
+    ...features,
     ...connect,
     ...defaultOptions,
     DESCRIBE,

@@ -664,6 +664,34 @@ the per-query option:
 await db.queryAsync(execBlockSql, [], { namedPlaceholders: false });
 ```
 
+#### Firebird 6: server-side named parameters
+
+Firebird 6 parses `:name` itself. On such a server (detected once per
+connection through `fb_info_features`), the wire backend sends the SQL
+unchanged and binds a values-by-name object by the parameter names the
+server reports, so:
+
+- `EXECUTE BLOCK` bodies work with `namedPlaceholders: true`: only the
+  parameters in its header are parameters.
+- A repeated name is **one** parameter, typed by the server across all of
+  its uses (with a positional array, pass one value per distinct name, in
+  order of first appearance).
+- Unquoted names are reported in upper case, as identifiers are: the key
+  `id` binds `:id`; a quoted `:"Id"` needs the key `Id`.
+- Mixing `?` and `:name` in one statement is rejected by the server.
+- Even without `namedPlaceholders`, a values-by-name object binds `:name`
+  markers on Firebird 6; a missing name is an error, never a silent `NULL`.
+
+```js
+await db.queryAsync(
+  'EXECUTE BLOCK (x INTEGER = :x) RETURNS (r INTEGER) AS ' +
+  'DECLARE y INTEGER; BEGIN y = :x * 2; r = y; SUSPEND; END',
+  { x: 21 });
+```
+
+Older servers keep the client-side rewrite described above. The native and
+WASM backends always use the client-side rewrite.
+
 ### Nested result tables (nestTables)
 
 In a `JOIN`, columns sharing a name overwrite each other in object rows —

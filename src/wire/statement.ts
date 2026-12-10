@@ -30,6 +30,8 @@ class Statement {
      * null/undefined otherwise. Set by Transaction.newStatement.
      */
     namedParams?: string[] | null;
+    /** namedParams came from the server's input metadata (Firebird 6) */
+    serverNamedParams?: boolean;
     /** set when an execute/fetch on this statement errored — the statement
      *  is dropped on release instead of going back into the cache */
     _failed?: boolean;
@@ -61,7 +63,7 @@ class Statement {
 
         if (this.namedParams && isNamedParamsObject(params)) {
             try {
-                params = bindNamedParams(this.namedParams, params);
+                params = bindNamedParams(this.namedParams, params, this.serverNamedParams);
             } catch (err) {
                 doError(err, callback);
                 return;
@@ -101,10 +103,11 @@ class Statement {
      */
     executeBatch(transaction: Transaction, rows: QueryParams[], callback?: any, options?: any): void {
         var names = this.namedParams;
+        var serverNames = this.serverNamedParams;
         if (names && Array.isArray(rows)) {
             try {
                 rows = rows.map(function(row: any) {
-                    return isNamedParamsObject(row) ? bindNamedParams(names as string[], row) : row;
+                    return isNamedParamsObject(row) ? bindNamedParams(names as string[], row, serverNames) : row;
                 });
             } catch (err) {
                 doError(err, callback);

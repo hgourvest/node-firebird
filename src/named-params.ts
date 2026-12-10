@@ -33,8 +33,10 @@ const cache = new Map<string, ParsedNamedPlaceholders>();
  * string literals (q'{...}') are left untouched.
  *
  * Note: the scanner has no SQL grammar — inside an EXECUTE BLOCK body every
- * `:variable` reference looks like a placeholder too. Use positional params
- * (or per-call `namedPlaceholders: false`) for EXECUTE BLOCK.
+ * `:variable` reference looks like a placeholder too. The wire backend
+ * skips this rewrite on servers that parse :name themselves (Firebird 6);
+ * elsewhere use positional params (or per-call `namedPlaceholders: false`)
+ * for EXECUTE BLOCK.
  */
 export function parseNamedPlaceholders(sql: string): ParsedNamedPlaceholders {
     var cached = cache.get(sql);
@@ -131,13 +133,37 @@ export function isNamedParamsObject(params: any): params is Record<string, any> 
  * parseNamedPlaceholders. A name may be bound multiple times; every name
  * must be an own property of `params` (a present key holding null is a
  * NULL parameter, a missing key is an error).
+ *
+ * With `serverNames`, `names` are the parameter names Firebird 6 reported
+ * in the input metadata (one per distinct name, unquoted ones upper-cased):
+ * a name without an exact key falls back to the key that matches it
+ * case-insensitively.
  */
-export function bindNamedParams(names: string[], params: Record<string, any>): any[] {
+export function bindNamedParams(names: string[], params: Record<string, any>, serverNames?: boolean): any[] {
     var missing: string[] = [];
+    var folded: Record<string, string | null> | null = null;
     var values = names.map(function(name) {
-        if (!Object.prototype.hasOwnProperty.call(params, name))
-            missing.push(name);
-        return params[name];
+        if (Object.prototype.hasOwnProperty.call(params, name))
+            return params[name];
+        if (serverNames) {
+            // Firebird reports an unquoted :name in upper case, like any
+            // identifier: let { id } bind :id. A quoted :"id" keeps its case
+            // and matched exactly above.
+            if (!folded) {
+                folded = Object.create(null) as Record<string, string | null>;
+                for (var key of Object.keys(params)) {
+                    var up = key.toUpperCase();
+                    folded[up] = up in folded ? null : key; // null: ambiguous
+                }
+            }
+            var key2 = folded[name];
+            if (key2 === null)
+                throw new Error('Ambiguous value for named placeholder ' + name + ': several keys differ only in case');
+            if (key2 !== undefined)
+                return params[key2];
+        }
+        missing.push(name);
+        return undefined;
     });
     if (missing.length)
         throw new Error('Missing value for named placeholder(s): ' + missing.join(', '));

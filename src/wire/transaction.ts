@@ -153,28 +153,42 @@ class Transaction {
         // With namedPlaceholders on, prepare the positional rewrite and
         // remember the name order on the statement so statement.execute can
         // accept a values-by-name object. The rewritten SQL is the cache key.
-        var names: string[] | null = null;
-        if (this.namedPlaceholdersEnabled(options)) {
-            var parsed = parseNamedPlaceholders(query);
-            if (parsed.names) {
-                query = parsed.sql;
-                names = parsed.names;
-            }
-        }
+        // A server that parses :name itself (Firebird 6) gets the SQL as
+        // written instead, and the names come from its input metadata: that
+        // keeps EXECUTE BLOCK bodies intact and lets the server type a
+        // repeated name once.
+        var parsed = this.namedPlaceholdersEnabled(options) ? parseNamedPlaceholders(query) : null;
 
-        var deliver = function(err: any, statement?: Statement) {
-            if (statement)
-                statement.namedParams = names;
-            cb(err, statement);
+        var prepare = function(sql: string, names: string[] | null, serverNames: boolean) {
+            var deliver = function(err: any, statement?: Statement) {
+                if (statement) {
+                    statement.namedParams = serverNames
+                        ? statement.input.map(function(p) { return p.field || ''; })
+                        : names;
+                    statement.serverNamedParams = serverNames;
+                }
+                cb(err, statement);
+            };
+
+            var query_cache = cnx.takeCachedStatement(sql);
+
+            if (query_cache) {
+                deliver(null, query_cache);
+            } else {
+                cnx.prepare(self, sql, false, deliver);
+            }
         };
 
-        var query_cache = cnx.takeCachedStatement(query);
-
-        if (query_cache) {
-            deliver(null, query_cache);
-        } else {
-            cnx.prepare(self, query, false, deliver);
+        if (!parsed || !parsed.names) {
+            prepare(query, null, false);
+            return;
         }
+        cnx.supportsNamedParameters(function(supported) {
+            if (supported)
+                prepare(query, null, true);
+            else
+                prepare(parsed!.sql, parsed!.names, false);
+        });
     }
 
     execute(query: string, params?: QueryParams | Callback, callback?: any, options?: InternalQueryOptions): void {
