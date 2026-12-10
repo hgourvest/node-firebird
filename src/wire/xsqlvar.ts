@@ -511,6 +511,25 @@ export function parseRecordCounts(buffer: Buffer | undefined): RecordCounts {
 
 //------------------------------------------------------
 
+/**
+ * CHAR/VARCHAR CHARACTER SET OCTETS (character set id 1, its only collation).
+ *
+ * Text is described to the server as plain blr_text / blr_varying, i.e. in
+ * the connection charset, and the server transliterates. That is right for
+ * real text, but OCTETS values are arbitrary bytes: since Firebird 6 the
+ * transliteration validates them as the connection charset and binary
+ * values (UUIDs from gen_uuid(), hashes) fail with "Malformed string". So
+ * OCTETS columns and Buffer parameters (SQLParamOctets; SQLParamBuffer
+ * also carries pre-encoded connection-charset text) are described with their charset
+ * (blr_text2 / blr_varying2, ttype 1): the bytes pass through untouched, as
+ * libfbclient sends them.
+ */
+const CS_OCTETS = 1;
+
+function isOctets(subType: number): boolean {
+    return (subType & 0xFF) === CS_OCTETS;
+}
+
 export class SQLVarText extends SQLVarBase {
     decode(data: XdrReader, lowerV13: boolean, options?: TextEncodingOptions) {
         let ret;
@@ -535,7 +554,12 @@ export class SQLVarText extends SQLVarBase {
     }
 
     calcBlr(blr: BlrWriter): void {
-        blr.addByte(Const.blr_text);
+        if (isOctets(this.subType)) {
+            blr.addByte(Const.blr_text2);
+            blr.addWord(CS_OCTETS);
+        } else {
+            blr.addByte(Const.blr_text);
+        }
         blr.addWord(this.length);
     }
 }
@@ -567,7 +591,12 @@ export class SQLVarString extends SQLVarBase {
     }
 
     calcBlr(blr: BlrWriter): void {
-        blr.addByte(Const.blr_varying);
+        if (isOctets(this.subType)) {
+            blr.addByte(Const.blr_varying2);
+            blr.addWord(CS_OCTETS);
+        } else {
+            blr.addByte(Const.blr_varying);
+        }
         blr.addWord(this.length);
     }
 }
@@ -1054,6 +1083,7 @@ export type SQLParamValue =
     | SQLParamDouble
     | SQLParamString
     | SQLParamBuffer
+    | SQLParamOctets
     | SQLParamQuad
     | SQLParamDate
     | SQLParamTimeTz
@@ -1319,6 +1349,16 @@ export class SQLParamBuffer {
 
     calcBlr(blr: BlrWriter): void {
         blr.addByte(Const.blr_text);
+        var len = this.value ? this.value.length : 0;
+        blr.addWord(len);
+    }
+}
+
+/** A Buffer the caller passed: binary, so OCTETS rather than connection-charset text (see isOctets). */
+export class SQLParamOctets extends SQLParamBuffer {
+    calcBlr(blr: BlrWriter): void {
+        blr.addByte(Const.blr_text2);
+        blr.addWord(CS_OCTETS);
         var len = this.value ? this.value.length : 0;
         blr.addWord(len);
     }
