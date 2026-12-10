@@ -2357,7 +2357,7 @@ class Connection {
 
                         default:
                             if (Buffer.isBuffer(value)) {
-                                ret[i] = new Xsql.SQLParamBuffer(value);
+                                ret[i] = new Xsql.SQLParamOctets(value);
                             } else {
                                 switch (typeof value) {
                                     case 'bigint':

@@ -26,6 +26,7 @@ module.exports = defineConfig({
             'test/named-params.js',
             'test/returning-failure.js',
             'test/select-for-update.js',
+            'test/octets.js',
             'test/nest-tables.js',
             'test/query-meta.js',
             'test/sql-template.js',
