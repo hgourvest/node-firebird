@@ -1819,6 +1819,48 @@ Firebird.attach(config, (err, srv) => {
     });
 ```
 
+### Backup, restore and statistics switches
+
+`backup`, `restore` and `getStats` take gbak and gstat switches as options. A server older than a switch rejects the request.
+
+| Option | gbak / gstat switch | Applies to | Firebird |
+|---|---|---|---|
+| `skipdata: 'LOG%'` | `-skip_data` (SQL `SIMILAR TO` pattern of tables whose rows are left out) | backup, restore | 3+ |
+| `includedata: 'T(1\|2)'` | `-include_data` (only these tables' rows are kept) | backup, restore | 4+ |
+| `crypt`, `keyholder`, `keyname` | `-crypt`, `-keyholder`, `-keyname` (encrypted backups) | backup, restore | 4+ |
+| `stats: 'TDRW'` | `-statistics` (columns added to `verbose` output) | backup, restore | 4+ |
+| `zip: true` | `-zip` | backup | 4+ |
+| `directio: true` | `-direct_io` | backup, restore | 5+ |
+| `parallelworkers: 4` | `-parallel` | backup, restore | 5+ |
+| `skipschemadata`, `includeschemadata` | `-skip_schema_data`, `-include_schema_data` (patterns of schema names) | backup, restore | 6+ |
+| `fastpath: true` | `-fast_path` | backup, restore | 6+ |
+| `tspaths: { TS1: '/ssd/ts1.dat' }` | `-ts NAME PATH` (new file per tablespace) | restore | 6+ |
+| `tsmappingfile: '/db/ts.map'` | `-ts_mapping_file` | restore | 6+ |
+| `tsoriginalpaths: true` | `-ts_original_paths` | restore | 6+ |
+| `table: ['T1', 'T2']` | `-t` (only these tables) | getStats | all |
+| `schema: 'PUBLIC'` | `-sch` | getStats | 6+ |
+| `tablespace: true` or `'TS1'` / `['TS1', 'TS2']` | `-ts` (all user tablespaces, or these) | getStats | 6+ |
+
+`restore` sets `individualcommit` and `create` by default; pass `false` to turn either off. `restore({ metadataonly: true })` restores the tables without their rows.
+
+```js
+const backup = await svc.backupAsync({
+    database: '/DB/MYDB.FDB',
+    files: '/DB/MYDB.FBK',
+    skipdata: 'AUDIT_LOG',
+    fastpath: true // Firebird 6
+});
+for await (const line of backup) console.log(line);
+
+const restore = await svc.restoreAsync({
+    database: '/DB/COPY.FDB',
+    files: '/DB/MYDB.FBK',
+    replace: true,
+    tspaths: { ARCHIVE: '/hdd/archive.ts' } // Firebird 6
+});
+for await (const line of restore) console.log(line);
+```
+
 ### getLog and getFbserverInfos Service examples with use of stream and object return
 
 ```js

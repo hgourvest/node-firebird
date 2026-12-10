@@ -350,3 +350,14 @@ D4. **Unix domain sockets (Firebird 6, [firebird#9033](https://github.com/Firebi
      - Events use the server's per-channel socket (`fb_event.<pid>.<n>`), resolved in the directory of the client's `socketPath`, so container bind mounts work.
      - Live tests in `test/unix-socket.js` run when `FIREBIRD_SOCKET` is set. Mock-server tests cover attach and event-path resolution.
 
+D5. **Services API: backup, restore and statistics switches** ✅ Implemented
+   - **Deliverables:**
+     - `backup`/`restore` options for Firebird 6 FAST_PATH, schema data filters and tablespace restore mapping (`tspaths`, `tsmappingfile`, `tsoriginalpaths`).
+     - The older switches that were missing: `skipdata`/`includedata`, encrypted backups (`crypt`/`keyholder`/`keyname`), `stats`, `zip`, `directio` and `parallelworkers`.
+     - `getStats` takes `table`, `schema` and `tablespace` (gstat `-t`, `-sch`, `-ts`).
+   - **Fixed along the way:**
+     - `restore({ metadataonly })` set the `fix_fss_metadata` tag value as option bits.
+     - `individualcommit: false` and `create: false` were ignored.
+     - `nogarbagecollect` was only read under its misspelling `nogarbasecollect`, which still works.
+     - A service attach without `database` crashed with an uncaught `TypeError`.
+   - **Tests:** `test/service-switches.js` decodes the SPB each option sends and runs the switches against Firebird 3–6.

@@ -16,6 +16,7 @@ module.exports = defineConfig({
             'test/dpb-options.js',
             'test/srp.js',
             'test/service.js',
+            'test/service-switches.js',
             'test/utf8-user-identification.js',
             'test/index.js',
             'test/promises.js',
