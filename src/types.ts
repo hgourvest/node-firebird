@@ -856,12 +856,35 @@ export interface BackupOptions extends ReadableOptions {
     ignorechecksums?: boolean;
     ignorelimbo?: boolean;
     metadataonly?: boolean;
+    nogarbagecollect?: boolean;
+    /** @deprecated misspelled; use `nogarbagecollect` */
     nogarbasecollect?: boolean;
     olddescriptions?: boolean;
     nontransportable?: boolean;
     convert?: boolean;
     expand?: boolean;
     notriggers?: boolean;
+    // Firebird 4+: compress the backup file (gbak -zip)
+    zip?: boolean;
+    // Firebird 3+: regular expression (SQL SIMILAR TO syntax) of tables whose data is skipped
+    skipdata?: string;
+    // Firebird 4+: regular expression of tables whose data is kept (the others are skipped)
+    includedata?: string;
+    // Firebird 6+: the same, matched against schema names
+    skipschemadata?: string;
+    includeschemadata?: string;
+    // Firebird 4+: encrypted backups (gbak -crypt / -keyholder / -keyname)
+    crypt?: string;
+    keyholder?: string;
+    keyname?: string;
+    // Firebird 4+: statistics columns added to verbose output, e.g. 'TDRW' (gbak -statistics)
+    stats?: string;
+    // Firebird 5+: bypass the OS file cache for the backup file (gbak -direct_io)
+    directio?: boolean;
+    // Firebird 6+: fast-path data transfer (gbak -fast_path)
+    fastpath?: boolean;
+    // Firebird 5+: number of parallel workers (gbak -parallel)
+    parallelworkers?: number;
 }
 
 export interface NBackupOptions extends ReadableOptions {
@@ -877,7 +900,7 @@ export interface RestoreOptions extends ReadableOptions {
     files: string | string[];
     verbose?: boolean;
     cachebuffers?: number; // default 2048, gbak -buffers
-    pagesize?: boolean; // default 4096
+    pagesize?: number; // default 4096
     readonly?: boolean; // default false
     deactivateindexes?: boolean; // default false
     noshadow?: boolean; // default false
@@ -889,6 +912,31 @@ export interface RestoreOptions extends ReadableOptions {
     metadataonly?: boolean; // default false
     fixfssdata?: string; // default null
     fixfssmetadata?: string; // default null
+    // Firebird 3+: regular expression (SQL SIMILAR TO syntax) of tables whose data is skipped
+    skipdata?: string;
+    // Firebird 4+: regular expression of tables whose data is kept (the others are skipped)
+    includedata?: string;
+    // Firebird 6+: the same, matched against schema names
+    skipschemadata?: string;
+    includeschemadata?: string;
+    // Firebird 4+: encrypted backups (gbak -crypt / -keyholder / -keyname)
+    crypt?: string;
+    keyholder?: string;
+    keyname?: string;
+    // Firebird 4+: statistics columns added to verbose output, e.g. 'TDRW' (gbak -statistics)
+    stats?: string;
+    // Firebird 5+: bypass the OS file cache for the backup file (gbak -direct_io)
+    directio?: boolean;
+    // Firebird 6+: fast-path data transfer (gbak -fast_path)
+    fastpath?: boolean;
+    // Firebird 5+: number of parallel workers (gbak -parallel)
+    parallelworkers?: number;
+    // Firebird 6+: file of "tablespace path" lines (gbak -ts_mapping_file)
+    tsmappingfile?: string;
+    // Firebird 6+: new file per tablespace name (gbak -ts NAME PATH)
+    tspaths?: Record<string, string>;
+    // Firebird 6+: restore tablespaces to the paths they had at backup time (gbak -ts_original_paths)
+    tsoriginalpaths?: boolean;
 }
 
 export interface NRestoreOptions extends ReadableOptions {
@@ -920,6 +968,13 @@ export interface StatsOptions extends ReadableOptions {
     tablesystem?: boolean;
     encryption?: boolean;
     objects?: string; // space-separated list of object index,table,systemtable
+    // analyze only these tables (gstat -t NAME ...)
+    table?: string | string[];
+    // Firebird 6+: analyze only these schemas (gstat -sch NAME ...)
+    schema?: string | string[];
+    // Firebird 6+: tablespace statistics (gstat -ts); true for all user tablespaces,
+    // or the names to analyze
+    tablespace?: boolean | string | string[];
 }
 
 export interface UserInfo {

@@ -68,17 +68,7 @@ A review of what changed in Firebird `master` (Firebird 6, June–December 2026)
 
 ### D. Firebird 6 follow-ups
 
-Items 1 (server-side named parameters), 2 (error messages for Firebird 5.0.x/6 codes), 3 (re-prepare on `isc_old_format`) and 4 (Unix domain sockets) are done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#8-round-4-firebird-6-follow-ups-completed-items).
-
-5. **Services API: backup and restore switches**
-   - **Firebird 6 additions:**
-     - gbak FAST_PATH (`isc_spb_bkp_fast_path` / `isc_spb_res_fast_path`, `0x040000`);
-     - tablespace restore mapping (`isc_spb_res_ts_mapping_file` 24, `isc_spb_res_ts_path` 25, `isc_spb_res_ts_org_paths` `0x080000`);
-     - gstat per tablespace (`isc_spb_sts_tablespace` 66, `isc_spb_sts_user_tablespaces` `0x200`).
-   - **Older switches also still missing:**
-     - skip/include data;
-     - encrypted backups (`crypt` / `keyholder` / `keyname`);
-     - skip/include schema data.
+Items 1 (server-side named parameters), 2 (error messages for Firebird 5.0.x/6 codes), 3 (re-prepare on `isc_old_format`), 4 (Unix domain sockets) and 5 (Services API backup and restore switches) are done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#8-round-4-firebird-6-follow-ups-completed-items).
 
 6. **Transaction options**
    - **Missing today:**

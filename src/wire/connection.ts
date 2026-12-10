@@ -939,7 +939,10 @@ class Connection {
         msg.addInt(Const.op_attach);
         msg.addInt(Const.CONNECT_VERSION3);
         msg.addInt(Const.ARCHITECTURE_GENERIC);
-        msg.addString(options.database || options.filename, Const.DEFAULT_ENCODING);
+        // A Services API attach may give no database: send the service name,
+        // as fbclient does, instead of failing on an undefined path.
+        msg.addString(options.database || options.filename ||
+            (options.manager ? Const.DEFAULT_SVC_NAME : ''), Const.DEFAULT_ENCODING);
         // Send the full list by default. Servers parse every entry and ignore
         // versions they do not know (verified back to Firebird 2.5), so the
         // list length itself is harmless; the option remains as an escape

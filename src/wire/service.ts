@@ -103,6 +103,45 @@ const SHUTDOWNEX_MODE: Record<number, number> = {
     3: Const.isc_spb_prp_sm_full
 };
 const ShutdownMode = { NORMAL: 0, MULTI: 1, SINGLE: 2, FULL: 3 };
+
+type BlrWriter = Connection['_blr'];
+
+/** Switches gbak shares between backup and restore, as SPB items and option bits. */
+type GbakSharedOptions = Pick<ServiceBackupOptions,
+    'skipdata' | 'includedata' | 'skipschemadata' | 'includeschemadata' | 'crypt' |
+    'keyholder' | 'keyname' | 'stats' | 'directio' | 'fastpath' | 'parallelworkers'>;
+
+function addGbakSharedItems(blr: BlrWriter, options: GbakSharedOptions): void {
+    var strings: Array<[number, string | undefined]> = [
+        [Const.isc_spb_bkp_skip_data, options.skipdata],
+        [Const.isc_spb_bkp_include_data, options.includedata],
+        [Const.isc_spb_bkp_skip_schema_data, options.skipschemadata],
+        [Const.isc_spb_bkp_include_schema_data, options.includeschemadata],
+        [Const.isc_spb_bkp_crypt, options.crypt],
+        [Const.isc_spb_bkp_keyholder, options.keyholder],
+        [Const.isc_spb_bkp_keyname, options.keyname],
+        [Const.isc_spb_bkp_stat, options.stats],
+    ];
+    for (var i = 0; i < strings.length; i++) {
+        var value = strings[i][1];
+        if (value != null && value !== '')
+            blr.addString2(strings[i][0], value, Const.DEFAULT_ENCODING);
+    }
+    if (options.parallelworkers)
+        blr.addByteInt32(Const.isc_spb_bkp_parallel_workers, options.parallelworkers);
+}
+
+function gbakSharedBits(options: GbakSharedOptions): number {
+    var opts = 0;
+    if (options.directio) opts = opts | Const.isc_spb_bkp_direct_io;
+    if (options.fastpath) opts = opts | Const.isc_spb_bkp_fast_path;
+    return opts;
+}
+
+function toList(value: string | string[] | null | undefined): string[] {
+    if (value == null) return [];
+    return (Array.isArray(value) ? value : [value]).filter(function (v) { return v != null && v !== ''; });
+}
 const ShutdownKind = { FORCED: 0, DENY_TRANSACTION: 1, DENY_ATTACHMENT: 2 };
 
 /***************************************
@@ -356,12 +395,13 @@ class ServiceManager extends Events.EventEmitter {
         var ignorechecksums = options.ignorechecksums || false;
         var ignorelimbo = options.ignorelimbo || false;
         var metadataonly = options.metadataonly || false;
-        var nogarbagecollect = options.nogarbasecollect || false;
+        var nogarbagecollect = options.nogarbagecollect || options.nogarbasecollect || false;
         var olddescriptions = options.olddescriptions || false;
         var nontransportable = options.nontransportable || false;
         var convert = options.convert || false;
         var expand = options.expand || false;
         var notriggers = options.notriggers || false;
+        var zip = options.zip || false;
     
         if (dbpath == null || dbpath.length === 0) {
             doError(new Error('No database specified'), callback);
@@ -384,8 +424,9 @@ class ServiceManager extends Events.EventEmitter {
         }
         if (factor)
             blr.addByteInt32(Const.isc_spb_bkp_factor, factor);
+        addGbakSharedItems(blr, options);
     
-        var opts = 0;
+        var opts = gbakSharedBits(options);
         if (ignorechecksums) opts = opts | Const.isc_spb_bkp_ignore_checksums;
         if (ignorelimbo) opts = opts | Const.isc_spb_bkp_ignore_limbo;
         if (metadataonly) opts = opts | Const.isc_spb_bkp_metadata_only;
@@ -395,6 +436,7 @@ class ServiceManager extends Events.EventEmitter {
         if (convert) opts = opts | Const.isc_spb_bkp_convert;
         if (expand) opts = opts | Const.isc_spb_bkp_expand;
         if (notriggers) opts = opts | Const.isc_spb_bkp_no_triggers;
+        if (zip) opts = opts | Const.isc_spb_bkp_zip;
         if (opts)
             blr.addByteInt32(Const.isc_spb_options, opts);
         if (verbose)
@@ -460,9 +502,9 @@ class ServiceManager extends Events.EventEmitter {
         var deactivateindexes = options.deactivateindexes || false;
         var	noshadow = options.noshadow || false;
         var	novalidity = options.novalidity || false;
-        var	individualcommit = options.individualcommit || true; // otherwise no data
+        var	individualcommit = options.individualcommit ?? true; // otherwise no data
         var	replace = options.replace || false;
-        var	create = options.create || true;
+        var	create = options.create ?? true;
         var useallspace = options.useallspace || false;
         var metadataonly = options.metadataonly || false;
         var fixfssdata = options.fixfssdata || null;
@@ -496,7 +538,17 @@ class ServiceManager extends Events.EventEmitter {
             blr.addByte(Const.isc_spb_prp_am_readwrite);
         if (fixfssdata) blr.addString2(Const.isc_spb_res_fix_fss_data, fixfssdata, Const.DEFAULT_ENCODING);
         if (fixfssmetadata) blr.addString2(Const.isc_spb_res_fix_fss_metadata, fixfssmetadata, Const.DEFAULT_ENCODING);
-        var opts = 0;
+        addGbakSharedItems(blr, options);
+        if (options.tsmappingfile)
+            blr.addString2(Const.isc_spb_res_ts_mapping_file, options.tsmappingfile, Const.DEFAULT_ENCODING);
+        if (options.tspaths) {
+            // The service reads a name clump and the clump after it as one -ts NAME PATH switch.
+            for (var tsName of Object.keys(options.tspaths)) {
+                blr.addString2(Const.isc_spb_res_ts_path, tsName, Const.DEFAULT_ENCODING);
+                blr.addString2(Const.isc_spb_res_ts_path, options.tspaths[tsName], Const.DEFAULT_ENCODING);
+            }
+        }
+        var opts = gbakSharedBits(options);
         if (deactivateindexes) opts = opts | Const.isc_spb_res_deactivate_idx;
         if (noshadow) opts = opts | Const.isc_spb_res_no_shadow;
         if (novalidity) opts = opts | Const.isc_spb_res_no_validity;
@@ -504,7 +556,8 @@ class ServiceManager extends Events.EventEmitter {
         if (replace) opts = opts | Const.isc_spb_res_replace;
         if (create) opts = opts | Const.isc_spb_res_create;
         if (useallspace) opts = opts | Const.isc_spb_res_use_all_space;
-        if (metadataonly) opts = opts | Const.isc_spb_res_fix_fss_metadata;
+        if (metadataonly) opts = opts | Const.isc_spb_res_metadata_only;
+        if (options.tsoriginalpaths) opts = opts | Const.isc_spb_res_ts_org_paths;
         if (opts)
             blr.addByteInt32(Const.isc_spb_options, opts);
         if (verbose)
@@ -806,8 +859,19 @@ class ServiceManager extends Events.EventEmitter {
         if (indexes) opts = opts | Const.isc_spb_sts_idx_pages;
         if (tablesystem) opts = opts | Const.isc_spb_sts_sys_relations;
         if (encryption) opts = opts | Const.isc_spb_sts_encryption;
+        if (options.tablespace === true) opts = opts | Const.isc_spb_sts_user_tablespaces;
         if (opts)
             blr.addByteInt32(Const.isc_spb_options, opts);
+        // gstat appends the names of a repeated -t / -sch / -ts switch to one list.
+        var named: Array<[number, string[]]> = [
+            [Const.isc_spb_sts_table_name, toList(options.table)],
+            [Const.isc_spb_sts_schema, toList(options.schema)],
+            [Const.isc_spb_sts_tablespace, typeof options.tablespace === 'boolean' ? [] : toList(options.tablespace)],
+        ];
+        for (var n = 0; n < named.length; n++) {
+            for (var k = 0; k < named[n][1].length; k++)
+                blr.addString2(named[n][0], named[n][1][k], Const.DEFAULT_ENCODING);
+        }
         if (objects) blr.addString2(Const.isc_spb_command_line, objects, Const.DEFAULT_ENCODING);
         var self = this;
         this.connection.svcstart(blr, function (err?: Error | null) {

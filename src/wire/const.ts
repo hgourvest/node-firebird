@@ -822,6 +822,14 @@ const serviceBackup = {
     isc_spb_bkp_file : 5,
     isc_spb_bkp_factor : 6,
     isc_spb_bkp_length : 7,
+    isc_spb_bkp_skip_data : 8,                // Firebird 3+: regex of tables whose data is skipped
+    isc_spb_bkp_stat : 15,                    // Firebird 4+: statistics columns, e.g. 'TDRW'
+    isc_spb_bkp_keyholder : 16,               // Firebird 4+: encrypted backups
+    isc_spb_bkp_keyname : 17,
+    isc_spb_bkp_crypt : 18,
+    isc_spb_bkp_include_data : 19,            // Firebird 4+: regex of tables whose data is kept
+    isc_spb_bkp_skip_schema_data : 22,        // Firebird 6+: regex of schemas whose data is skipped
+    isc_spb_bkp_include_schema_data : 23,     // Firebird 6+
     isc_spb_bkp_ignore_checksums : 0x01,
     isc_spb_bkp_ignore_limbo : 0x02,
     isc_spb_bkp_metadata_only : 0x04,
@@ -831,6 +839,9 @@ const serviceBackup = {
     isc_spb_bkp_convert : 0x40,
     isc_spb_bkp_expand : 0x80,
     isc_spb_bkp_no_triggers : 0x8000,
+    isc_spb_bkp_zip : 0x010000,               // Firebird 4+
+    isc_spb_bkp_direct_io : 0x020000,         // Firebird 5+
+    isc_spb_bkp_fast_path : 0x040000,         // Firebird 6+: gbak FAST_PATH (service only)
     isc_spb_bkp_parallel_workers : 21,
     // nbackup
     isc_spb_nbk_level : 5,
@@ -857,6 +868,20 @@ const serviceRestore = {
     isc_spb_res_replace : 0x1000,
     isc_spb_res_create : 0x2000,
     isc_spb_res_use_all_space : 0x4000,
+    isc_spb_res_metadata_only : 0x04,         // same bit as isc_spb_bkp_metadata_only
+    isc_spb_res_skip_data : 8,
+    isc_spb_res_stat : 15,
+    isc_spb_res_keyholder : 16,
+    isc_spb_res_keyname : 17,
+    isc_spb_res_crypt : 18,
+    isc_spb_res_include_data : 19,
+    isc_spb_res_skip_schema_data : 22,
+    isc_spb_res_include_schema_data : 23,
+    isc_spb_res_direct_io : 0x020000,
+    isc_spb_res_fast_path : 0x040000,
+    isc_spb_res_ts_mapping_file : 24,         // Firebird 6+: file of "tablespace path" lines
+    isc_spb_res_ts_path : 25,                 // Firebird 6+: two clumps, tablespace name then path
+    isc_spb_res_ts_org_paths : 0x080000,      // Firebird 6+: restore tablespaces to their original paths
 };
 
 /* · Repair Service ·*/
@@ -919,9 +944,15 @@ const serviceStatistics = {
     isc_spb_sts_idx_pages : 0x08,
     isc_spb_sts_sys_relations : 0x10,
     isc_spb_sts_record_versions : 0x20,
+    // Legacy option bit (gstat -t with no names). Firebird headers now define
+    // isc_spb_sts_table as the string tag 64, exposed here as isc_spb_sts_table_name.
     isc_spb_sts_table : 0x40,
     isc_spb_sts_nocreation : 0x80,
     isc_spb_sts_encryption : 0x100,
+    isc_spb_sts_user_tablespaces : 0x200,     // Firebird 6+: gstat -ts without names
+    isc_spb_sts_table_name : 64,              // string: table names (gstat -t)
+    isc_spb_sts_schema : 65,                  // Firebird 6+, string: schema names (gstat -sch)
+    isc_spb_sts_tablespace : 66,              // Firebird 6+, string: tablespace names (gstat -ts)
 };
 
 /* Trace Service */
