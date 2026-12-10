@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { escape, parseDate, lookupMessages, noop, resolveEventHost } from '../../src/utils';
 import Const from '../../src/wire/const';
+import { GDSCode } from '../../src/gdscodes';
 
 describe('utils.escape', () => {
     it('escapes null and undefined as NULL', () => {
@@ -115,8 +116,25 @@ describe('utils.lookupMessages', () => {
         expect(text).toBe('Arithmetic exception, numeric overflow, or string truncation, Invalid request BLR at offset 7');
     });
 
-    it('falls back to "Unknow error" for unknown codes', () => {
-        expect(lookupMessages([{ gdscode: 1 }])).toBe('Unknow error');
+    it('names the gdscode and its parameters for unknown codes', () => {
+        expect(lookupMessages([{ gdscode: 1 }])).toBe('Unknown error 1');
+        expect(lookupMessages([{ gdscode: 2, params: ['a', 7] }])).toBe('Unknown error 2: a, 7');
+    });
+
+    it('knows the Firebird 5/6 codes', () => {
+        expect(lookupMessages([{ gdscode: 335545342 }])).toBe('Statement format outdated, need to be reprepared');
+        expect(lookupMessages([{ gdscode: 335545343, params: ['SP1'] }])).toBe('Running under user savepoint SP1, DDL prohibited');
+        expect(lookupMessages([{ gdscode: 336003116 }])).toMatch(/named and positional/i);
+    });
+});
+
+describe('GDSCode', () => {
+    it('has the Firebird 6 codes and keeps the legacy names', () => {
+        expect(GDSCode.USER_SAVEPOINT).toBe(335545343);
+        expect(GDSCode.DSQL_MIXED_NAMED_POSITIONAL_PARAMS).toBe(336003116);
+        expect(GDSCode.UNIQUE_KEY_VIOLATION).toBe(335544665);
+        expect(GDSCode.LIKE_ESCAPE_INVALID).toBeTypeOf('number');
+        expect((GDSCode as any)[335544665]).toBe('UNIQUE_KEY_VIOLATION');
     });
 });
 
