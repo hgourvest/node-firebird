@@ -494,6 +494,15 @@ class Connection {
 
             var lostError = self.error || new Error('Connection to Firebird server was lost.');
 
+            // The attachment is gone, so is its shared aux event connection:
+            // fail the managers still using it, then close the socket.
+            var eventConnection = self.db && self.db._eventConnection;
+            if (eventConnection) {
+                self.db._eventConnection = null;
+                eventConnection._failChannels(lostError);
+                eventConnection.shutdown();
+            }
+
             if (self._detachTimeout) {
                 clearTimeout(self._detachTimeout);
                 self._detachTimeout = undefined;
@@ -1389,6 +1398,7 @@ class Connection {
         var self = this;
         this._queueEvent(function(err?: Error | null) {
             self.detach(function() {
+                if (self.db) self.db._closeEventConnection();
                 self.disconnect();
     
                 if (callback)

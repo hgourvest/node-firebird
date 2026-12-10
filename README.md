@@ -1633,8 +1633,8 @@ Firebird.attach(options, function (err, db) {
     //    'SUBSCRIBED' (op_que_events acknowledged) or 'CLOSED'.
     // const state = evtmgr.getState();
 
-    // 6. Release the aux connection when done. Cancels any active subscription first, then
-    //    gracefully closes the aux socket.
+    // 6. Release the manager when done. Cancels any active subscription first; the aux
+    //    socket stays open for the next attachEvent() and is closed by db.detach().
     // evtmgr.close(function (err) { ... });
   });
 });
@@ -1646,6 +1646,13 @@ Events do **not** travel over the connection you attached with. `db.attachEvent(
 `op_connect_request`; the server opens a fresh listening socket, replies with its address and
 port, and the driver dials that address as a **second, independent TCP connection**. Only once
 that aux socket is up is the `FbEventManager` created and handed to your callback.
+
+The aux connection is opened by the first `attachEvent()` of an attachment and shared by all
+of its event managers (notifications are routed by event id), as fbclient does.
+`evtmgr.close()` only releases the manager; the socket is closed by `db.detach()`. Opening and
+closing an aux connection per manager could corrupt the main connection: the server's teardown
+of the old aux port writes to the main port from another thread, and that write could interleave
+with the reply to the next `op_connect_request`.
 
 The aux port is chosen by the server and is *not* the port you connected to, so it has to be
 reachable from the client in its own right. Two deployments commonly get this wrong:
