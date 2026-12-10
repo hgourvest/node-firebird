@@ -318,3 +318,23 @@ Open Round 3 items are tracked in [ROADMAP.md](ROADMAP.md#round-3-performance-sp
 
 14. **Optional Embedded WebAssembly Engine (`firebird-wasm`)** ✅ Implemented
     - **Deliverables:** an optional `{ wasm: true }` backend, with `Firebird.wasm` and `Firebird.hasWasmDriver()`, over the `firebird-wasm` package. It runs the Firebird engine in-process as WebAssembly, so it needs no server, `libfbclient` or native addon. Supports `memory://` and file-backed `.fdb` databases (`wasmPersist`: `commit` / `detach` / `manual`), and keeps the callback and Promise API, transactions (including retaining), savepoints, `executeBatch`, `withMeta`, `numericMode` and `dateStrings`. Tests are in `test/wasm.js` (no server needed). Benchmarks are in `benchmarks/wasm.js` (`npm run bench:wasm`) and are included in `bench:compare`. The guide, which covers browser use, is [docs/WASM.md](docs/WASM.md).
+
+---
+
+## 8. Round 4: Firebird 6 follow-ups (completed items)
+
+D1. **Server-side named parameters (Firebird 6, [firebird#9204](https://github.com/FirebirdSQL/firebird/pull/9315))** ✅ Implemented
+   - **Deliverables:**
+     - On Protocol 20, the wire backend asks once per connection for `fb_info_features`.
+     - When the server reports `fb_feature_named_parameters`, `namedPlaceholders` sends the SQL unchanged and binds a values-by-name object by the names in the input metadata. The bind section of the describe request now includes `isc_info_sql_field`.
+     - `EXECUTE BLOCK` bodies now work with `namedPlaceholders: true`.
+     - A repeated name is one server-typed parameter.
+     - Unquoted names match keys case-insensitively.
+     - Without the option, an object still binds `:name` markers on Firebird 6. A missing name is an error, not a silent `NULL`.
+     - Older servers, and the native and WASM backends, keep the client-side rewrite.
+
+D2. **Error messages and `GDSCode` for Firebird 5.0.x/6 codes** ✅ Implemented ([#466](https://github.com/hgourvest/node-firebird/pull/466))
+   - **Deliverables:**
+     - `scripts/generate-messages.mjs` regenerates `src/firebird.msg.json` (2648 messages) and `GDSCode` (1570 constants) from Firebird's `impl/msg/*.h`.
+     - An unknown code reads `Unknown error <gdscode>: <params>`.
+

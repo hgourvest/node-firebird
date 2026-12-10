@@ -68,28 +68,7 @@ A review of what changed in Firebird `master` (Firebird 6, June–December 2026)
 
 ### D. Firebird 6 follow-ups
 
-1. **Server-side named parameters ([firebird#9204](https://github.com/FirebirdSQL/firebird/pull/9315), merged 2026-12-05)**
-   - **Firebird 6 behaviour:** DSQL now parses `:name` itself. Values are still bound by position, in order of each name's first appearance. A repeated name is a single parameter, with its type merged across uses (as for `UNION`). Names come back in the input metadata. `:name` and `?` can't be mixed. Support is reported as `fb_feature_named_parameters` (`fb_info_features`).
-   - **Confirmed:**
-     - `SELECT … WHERE name = :n OR full_name = :n` with `['ann']` already works through the driver unchanged, including `EXECUTE BLOCK (x INTEGER = :p)`.
-     - With `namedPlaceholders: true`, the client-side rewrite still turns PSQL variables inside an `EXECUTE BLOCK` body into `?`, so the statement fails ("Invalid command").
-     - The two paths disagree when a name is reused with incompatible types: the server rejects it, the rewrite accepts it.
-   - **Deliverables:**
-     - When the server reports the feature, `namedPlaceholders` sends the SQL unchanged and binds object values by the input metadata names. On Protocol 20, add `isc_info_sql_field` / `isc_info_sql_alias` to the bind section of the describe request.
-     - Older servers keep the client-side rewrite.
-     - Document the type-merging difference.
-
-2. **Error messages and `GDSCode` for Firebird 5.0.x/6 codes (confirmed)**
-   - **Problem:** the bundled message table (`src/firebird.msg.json`, last regenerated July 2026) lacks 74 JRD and 6 DSQL codes, so they render as `Unknow error`. Examples:
-     - `isc_dsql_mixed_named_positional_params`
-     - `isc_dsql_param_datatype_unknown`
-     - `isc_user_savepoint`
-     - `isc_old_format`
-     - the tablespace errors
-     - the date-format pattern errors
-   - **Deliverables:**
-     - Regenerate the table and `GDSCode` from `src/include/firebird/impl/msg/*.h`.
-     - Fix the fallback's spelling (`Unknown error …`) and include the gdscode in it.
+Items 1 (server-side named parameters) and 2 (error messages for Firebird 5.0.x/6 codes) are done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#8-round-4-firebird-6-follow-ups-completed-items).
 
 3. **Re-prepare on `isc_old_format`**
    - **Problem:** Firebird 6's shared metadata cache raises "Statement format outdated, need to be reprepared" when an object changes under a prepared statement. The server retries internally a few times, but the error can still reach the client.

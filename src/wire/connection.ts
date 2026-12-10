@@ -14,6 +14,7 @@ import Database from './database';
 import Statement from './statement';
 import Transaction from './transaction';
 import { hasMessage, lookupMessages, noop, parseDate } from '../utils';
+import { bindNamedParams, isNamedParamsObject } from '../named-params';
 import Socket from './socket';
 import {
     hasTransactionSubscribers,
@@ -268,6 +269,9 @@ class Connection {
     _statementCacheSize: number;
     _statementCache: Map<string, Statement> | null;
     _messageFile: string;
+    /** fb_feature_named_parameters of this attachment, once probed */
+    _namedParamsSupport?: boolean;
+    _namedParamsWaiters?: ((supported: boolean) => void)[];
     _authStartTime: number | undefined;
     _pendingAccept: AcceptPacket | undefined;
     _inlineBlobs: Map<string, Buffer> | undefined;
@@ -1205,6 +1209,7 @@ class Connection {
             }
     
             self.dbhandle = ret!.handle;
+            self._namedParamsSupport = undefined;
             if (callback)
                 callback(undefined, ret);
             if (!db && ret)
@@ -1354,6 +1359,7 @@ class Connection {
     
             if (ret)
                 self.dbhandle = ret.handle;
+                self._namedParamsSupport = undefined;
 
             if (callback)
                 callback(err, ret);
@@ -2423,35 +2429,23 @@ class Connection {
     
         if (input.length) {
             var paramArray: unknown[];
+            var inputNames = input.map(function(p) { return p.field || ''; });
             if (!(params instanceof Array)) {
-                if (params !== undefined && typeof params === 'object' && params !== null) {
-                    var mappedParams: unknown[] = [];
-                    for (var i = 0; i < input.length; i++) {
-                        mappedParams.push(undefined);
+                if (isNamedParamsObject(params) && inputNames.every(Boolean)) {
+                    // Firebird 6 server-side named parameters: bind a
+                    // values-by-name object by the names in the input
+                    // metadata (a ':name' key is accepted too).
+                    var record = params as Record<string, unknown>;
+                    var byName: Record<string, unknown> = {};
+                    for (var key of Object.keys(record)) {
+                        Xsql.setCell(byName, key.charAt(0) === ':' ? key.substring(1) : key, record[key]);
                     }
-                    var matchedCount = 0;
-                    var nameMap: Record<string, number> = {};
-                    for (var i = 0; i < input.length; i++) {
-                        var name = input[i].alias || input[i].field;
-                        if (name) {
-                            nameMap[name.toUpperCase()] = i;
-                        }
-                    }
-                    var paramRecord = params as Record<string, unknown>;
-                    for (var key in paramRecord) {
-                        if (Object.prototype.hasOwnProperty.call(paramRecord, key)) {
-                            var cleanKey = key.startsWith(':') ? key.substring(1) : key;
-                            var index = nameMap[cleanKey.toUpperCase()];
-                            if (index !== undefined) {
-                                mappedParams[index] = paramRecord[key];
-                                matchedCount++;
-                            }
-                        }
-                    }
-                    if (matchedCount > 0) {
-                        paramArray = mappedParams;
-                    } else {
-                        paramArray = [params];
+                    try {
+                        paramArray = bindNamedParams(inputNames, byName, true);
+                    } catch (err) {
+                        self._pending.pop();
+                        callback!(err as Error);
+                        return;
                     }
                 } else if (params !== undefined) {
                     paramArray = [params];
@@ -2642,6 +2636,63 @@ class Connection {
         msg.addInt(offsetVal); // fetch position (offset)
     
         callback!.statement = statement;
+        this._queueEvent(callback);
+    }
+
+
+    /**
+     * Whether the server parses `:name` parameters itself (Firebird 6,
+     * fb_feature_named_parameters). Asked once per connection with
+     * op_info_database / fb_info_features, and only on Protocol 20+: older
+     * servers answer false without a round trip.
+     */
+    supportsNamedParameters(callback: (supported: boolean) => void) {
+        if (this._namedParamsSupport !== undefined) {
+            callback(this._namedParamsSupport);
+            return;
+        }
+        if (!this.accept || this.accept.protocolVersion < Const.PROTOCOL_VERSION20 || this._isClosed) {
+            callback(false);
+            return;
+        }
+        var waiters = this._namedParamsWaiters;
+        if (waiters) {
+            waiters.push(callback);
+            return;
+        }
+        waiters = this._namedParamsWaiters = [callback];
+        var self = this;
+        this.databaseInfo([Const.fb_info_features, Const.isc_info_end], function(err?: Error | null, info?: WireResponse) {
+            var features = err ? [] : parseInfoBytes(info && info.buffer, Const.fb_info_features);
+            // a failed probe (old snapshot, closed socket) means "no": the
+            // client-side rewrite still works everywhere
+            self._namedParamsSupport = features.indexOf(Const.fb_feature_named_parameters) !== -1;
+            self._namedParamsWaiters = undefined;
+            for (var i = 0; i < waiters!.length; i++)
+                waiters![i](self._namedParamsSupport);
+        });
+    }
+
+    /** op_info_database with the given info items. */
+    databaseInfo(items: number[], callback?: QueueCallback) {
+        if (this._isClosed)
+            return this.throwClosed(callback);
+
+        this._pending.push('databaseInfo');
+
+        var msg = this._msg;
+        var blr = this._blr;
+        msg.pos = 0;
+        blr.pos = 0;
+
+        blr.addBytes(items);
+
+        msg.addInt(Const.op_info_database);
+        msg.addInt(this.dbhandle || 0);
+        msg.addInt(0); // incarnation
+        msg.addBlr(blr);
+        msg.addInt(1024); // buffer_length
+
         this._queueEvent(callback);
     }
 
@@ -4037,6 +4088,28 @@ function parseOpResponse(data: XdrReader, response: WireResponse, cb?: (err?: Er
 }
 
 /**
+ * Return the data bytes of info item `item` in an info response buffer
+ * (clusters of item byte, 2-byte little-endian length, data), or [] when
+ * it is absent or the server reported it as unknown (isc_info_error).
+ */
+function parseInfoBytes(buffer: Buffer | undefined, item: number): number[] {
+    if (!buffer)
+        return [];
+    var pos = 0;
+    while (pos < buffer.length) {
+        var code = buffer[pos++];
+        if (code === Const.isc_info_end || code === Const.isc_info_truncated || pos + 2 > buffer.length)
+            break;
+        var len = buffer.readUInt16LE(pos);
+        pos += 2;
+        if (code === item)
+            return Array.from(buffer.subarray(pos, pos + len));
+        pos += len;
+    }
+    return [];
+}
+
+/**
  * Build the op_info_sql request items to resume a truncated statement
  * metadata description from 1-based variable index `startIndex` (issue #446).
  */
@@ -4051,8 +4124,11 @@ function buildTruncatedDescribeRequest(section: number, startIndex: number, with
         Const.isc_info_sql_sub_type,
         Const.isc_info_sql_scale,
         Const.isc_info_sql_length,
-        Const.isc_info_sql_describe_end,
     ];
+    if (withSchema) {
+        bindBlock.push(Const.isc_info_sql_field); // Firebird 6 parameter names
+    }
+    bindBlock.push(Const.isc_info_sql_describe_end);
     if (section === Const.isc_info_sql_select) {
         const selectBlock = [
             Const.isc_info_sql_sqlda_start, 2, startLo, startHi,

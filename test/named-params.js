@@ -71,7 +71,54 @@ describe('Named placeholders (:name)', function () {
     it('fails with a clear error when a name is missing', async function () {
         await assert.rejects(
             db.queryAsync('SELECT * FROM named_test WHERE id = :id', { wrong: 1 }),
-            /Missing value for named placeholder\(s\): id/);
+            /Missing value for named placeholder\(s\): id/i); // ID on Firebird 6
+    });
+
+    describe('on a server that parses :name itself (Firebird 6)', function () {
+        let native;
+
+        beforeAll(async function () {
+            native = await new Promise((resolve) => db.connection.supportsNamedParameters(resolve));
+        });
+
+        it('sends EXECUTE BLOCK unchanged, PSQL :variables included', async function (ctx) {
+            if (!native) return ctx.skip();
+            const rows = await db.queryAsync(
+                'EXECUTE BLOCK (x INTEGER = :p) RETURNS (r INTEGER) AS ' +
+                'DECLARE y INTEGER; BEGIN y = :x; r = y * 10; SUSPEND; END', { p: 4 });
+            assert.deepStrictEqual(rows.map(r => r.r), [40]);
+        });
+
+        it('takes the names from the input metadata', async function (ctx) {
+            if (!native) return ctx.skip();
+            const statement = await db.newStatementAsync(
+                'SELECT id FROM named_test WHERE score = :s * 5 OR id = :id OR score = :s');
+            try {
+                // one parameter per distinct name, in order of first appearance
+                assert.deepStrictEqual(statement.namedParams, ['S', 'ID']);
+                assert.strictEqual(statement.serverNamedParams, true);
+            } finally {
+                await statement.dropAsync();
+            }
+        });
+
+        it('binds a quoted :"Name" by its exact case', async function (ctx) {
+            if (!native) return ctx.skip();
+            const rows = await db.queryAsync(
+                'SELECT name FROM named_test WHERE id = :"Id"', { Id: 2 });
+            assert.strictEqual(rows[0].name, 'bob');
+        });
+
+        it('is not used on older servers', async function (ctx) {
+            if (native) return ctx.skip();
+            const statement = await db.newStatementAsync('SELECT id FROM named_test WHERE id = :id');
+            try {
+                assert.deepStrictEqual(statement.namedParams, ['id']);
+                assert.strictEqual(statement.serverNamedParams, false);
+            } finally {
+                await statement.dropAsync();
+            }
+        });
     });
 
     it('works inside an explicit transaction', async function () {
@@ -129,9 +176,24 @@ describe('Named placeholders (:name)', function () {
             namedPlaceholders: undefined,
         }));
         try {
-            // Without the option, :id is sent to the server as-is → DSQL error
-            await assert.rejects(
-                plain.queryAsync('SELECT * FROM named_test WHERE id = :id', { id: 1 }));
+            // Without the option, :id is sent to the server as-is: a DSQL
+            // error, unless the server parses :name itself (Firebird 6),
+            // which then binds the object by the reported names.
+            const native = await new Promise((resolve) => plain.connection.supportsNamedParameters(resolve));
+            const query = plain.queryAsync('SELECT name FROM named_test WHERE id = :id', { id: 1 });
+            if (native) {
+                assert.strictEqual((await query)[0].name, 'alice');
+                await assert.rejects(
+                    plain.queryAsync('SELECT name FROM named_test WHERE id = :id', { other: 1 }),
+                    /Missing value for named placeholder\(s\): ID/);
+                // keys match the reported names case-insensitively, and may
+                // carry the leading colon
+                const rows = await plain.queryAsync(
+                    'SELECT id FROM named_test WHERE id = :A OR score = :b ORDER BY id', { ':a': 1, B: 20 });
+                assert.deepStrictEqual(rows.map(r => r.id), [1, 2]);
+            } else {
+                await assert.rejects(query);
+            }
         } finally {
             await plain.detachAsync();
         }
