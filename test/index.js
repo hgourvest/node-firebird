@@ -342,6 +342,55 @@ describe('Firebird Database Events (POST_EVENT)', function () {
         }
     });
 
+    it('shares one aux event connection between the managers of an attachment', async function () {
+        const eventDb = await fromCallback(cb => Firebird.attach(config, cb));
+        const fireDb = await fromCallback(cb => Firebird.attach(config, cb));
+        let timer;
+        try {
+            const [mgrA, mgrB] = await Promise.all([
+                fromCallback(cb => eventDb.attachEvent(cb)),
+                fromCallback(cb => eventDb.attachEvent(cb)),
+            ]);
+            const shared = eventDb._eventConnection;
+            assert.ok(shared);
+            assert.equal(shared.channels.size, 2);
+            assert.notEqual(mgrA.eventid, mgrB.eventid);
+
+            const otherEvents = [];
+            mgrB.on('post_event', name => otherEvents.push(name));
+            await fromCallback(cb => mgrA.registerEvent(['TRG_TEST_EVENTS'], cb));
+            await fromCallback(cb => mgrB.registerEvent(['NF_UNRELATED_EVENT'], cb));
+
+            const received = new Promise((resolve, reject) => {
+                mgrA.once('post_event', resolve);
+                mgrA.once('error', reject);
+                timer = setTimeout(() => reject(new Error('Timed out waiting for post_event notification')), 5000);
+            });
+            await fromCallback(cb => fireDb.query('INSERT INTO TEST_EVENTS (ID, NAME) VALUES (?, ?)', [nextTestEventId++, 'shared'], cb));
+            assert.equal(await received, 'TRG_TEST_EVENTS');
+            // mgrB may see Firebird's initial notification for its own event
+            // (see eventBaseline), never mgrA's.
+            assert.ok(otherEvents.every(name => name === 'NF_UNRELATED_EVENT'), JSON.stringify(otherEvents));
+
+            // Closing a manager keeps the socket; the next one reuses it.
+            await fromCallback(cb => mgrA.close(cb));
+            const mgrC = await fromCallback(cb => eventDb.attachEvent(cb));
+            assert.equal(eventDb._eventConnection, shared);
+            assert.equal(shared.channels.size, 2);
+            await fromCallback(cb => mgrC.close(cb));
+            await fromCallback(cb => mgrB.close(cb));
+            assert.equal(shared.channels.size, 0);
+            assert.ok(shared.isUsable());
+        } finally {
+            clearTimeout(timer);
+            await fromCallback(cb => fireDb.detach(cb));
+            const shared = eventDb._eventConnection;
+            await fromCallback(cb => eventDb.detach(cb));
+            assert.equal(eventDb._eventConnection, null);
+            if (shared) assert.equal(shared.isUsable(), false);
+        }
+    });
+
     it('can opt in to an initial baseline without a phantom post_event', { timeout: 15000 }, async function () {
         const baselineDb = await fromCallback(cb => Firebird.attach(Config.extends(config, { eventBaseline: true }), cb));
         const fireDb = await fromCallback(cb => Firebird.attach(config, cb));

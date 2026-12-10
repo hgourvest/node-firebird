@@ -61,6 +61,11 @@
 //   Client → Server : op_cancel_events     (unregisterEvent / close)
 //   Server → Client : op_response
 //
+// The AUX socket is opened by the first attachEvent() of a Database and
+// shared by all of its managers (each gets an EventChannel; op_event is
+// routed by event id). close() releases the channel; Database.detach()
+// closes the socket.
+//
 // Asynchronous notifications on the AUX (EventConnection) socket
 // ───────────────────────────────────────────────────────────────
 //   Server → Client : op_event  (fired by Firebird POST_EVENT trigger)
@@ -153,7 +158,11 @@ class FbEventManager extends Events.EventEmitter {
         this.eventconnection._isClosed = true;
         this.eventconnection._isOpened = false;
         this.eventconnection.eventcallback = null;
-        if (this.eventconnection._socket && !this.eventconnection._socket.destroyed &&
+        if (typeof this.eventconnection.release === 'function') {
+            // A channel of the Database's shared event connection: drop only
+            // this manager, other managers keep the socket.
+            this.eventconnection.release();
+        } else if (this.eventconnection._socket && !this.eventconnection._socket.destroyed &&
             typeof this.eventconnection._socket.destroy === 'function') {
             this.eventconnection._socket.destroy();
         }
@@ -486,6 +495,12 @@ class FbEventManager extends Events.EventEmitter {
         // clean up its event state in time for the next subscription request.
         // A 200 ms safety timer fires as a fallback if Firebird never sends its FIN.
         function endAndWaitForClose(cb?: (err?: any) => void) {
+            if (typeof self.eventconnection.release === 'function') {
+                // Shared event connection: the socket stays open for the next
+                // attachEvent() and is closed by Database.detach().
+                self.eventconnection.release(cb);
+                return;
+            }
             var sock = self.eventconnection && self.eventconnection._socket;
             if (!sock || sock.destroyed) {
                 if (process.env.FIREBIRD_DEBUG) {

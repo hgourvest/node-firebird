@@ -149,6 +149,10 @@ function fetchBlobSyncRow(row: any, meta: any[], nestTables: boolean | string | 
 class Database extends Events.EventEmitter {
     connection: Connection;
     eventid: number;
+    /** Auxiliary event connection shared by every attachEvent() manager. */
+    _eventConnection: EventConnection | null;
+    /** Callers waiting while the shared event connection is being opened. */
+    _eventConnectionWaiters: Array<Callback<EventConnection>> | null;
     private _sql?: SqlTag;
 
     constructor(connection: Connection) {
@@ -156,6 +160,8 @@ class Database extends Events.EventEmitter {
         this.connection = connection;
         connection.db = this;
         this.eventid = 1;
+        this._eventConnection = null;
+        this._eventConnectionWaiters = null;
     }
 
     /**
@@ -185,6 +191,9 @@ class Database extends Events.EventEmitter {
         if (self.connection._pooled === false) {
             self.connection.detach(function (err: any, obj: any) {
 
+                // Close the aux event socket only after op_detach has been
+                // answered, so its teardown cannot touch a pending reply.
+                self._closeEventConnection();
                 self.connection.disconnect();
                 self.emit('detach', false);
 
@@ -477,6 +486,67 @@ class Database extends Events.EventEmitter {
         return this;
     }
 
+    /**
+     * The attachment's auxiliary event connection, opened on first use and
+     * shared by all event managers until detach (as fbclient does). Opening
+     * and closing one per manager races with the server's teardown of the
+     * old aux port, which can corrupt the main connection.
+     */
+    _getEventConnection(eventid: number, callback: Callback<EventConnection>): void {
+        var self = this;
+        if (self._eventConnection && self._eventConnection.isUsable()) {
+            callback(null, self._eventConnection);
+            return;
+        }
+        if (self._eventConnectionWaiters) {
+            self._eventConnectionWaiters.push(callback);
+            return;
+        }
+        self._eventConnection = null;
+        const waiters: Array<Callback<EventConnection>> = [callback];
+        self._eventConnectionWaiters = waiters;
+        const settle = function(err: any, conn?: EventConnection) {
+            if (self._eventConnectionWaiters === waiters) self._eventConnectionWaiters = null;
+            if (!err) self._eventConnection = conn!;
+            for (const waiter of waiters) {
+                if (err) doError(err, waiter);
+                else waiter(null, conn);
+            }
+        };
+
+        if (process.env.FIREBIRD_DEBUG) {
+            console.log('[fb-debug] Database.attachEvent: calling auxConnection, eventid=%d queue=%d', eventid, self.connection._queue.length);
+        }
+        this.connection.auxConnection(eventid, function (err: any, socket_info: any) {
+            if (err) {
+                if (process.env.FIREBIRD_DEBUG) {
+                    console.log('[fb-debug] Database.attachEvent: auxConnection error:', err.message);
+                }
+                settle(err);
+                return;
+            }
+
+            if (process.env.FIREBIRD_DEBUG) {
+                console.log('[fb-debug] Database.attachEvent: auxConnection ok, connecting to aux port %s:%d', socket_info.host, socket_info.port);
+            }
+
+            const host = socket_info.path ? '' : resolveEventHost(self.connection.options, socket_info.host);
+            const eventConnection: EventConnection = new EventConnection(host, socket_info.port, function(err?: any) {
+                if (err && process.env.FIREBIRD_DEBUG) {
+                    console.log('[fb-debug] Database.attachEvent: EventConnection error:', err.message);
+                }
+                settle(err, eventConnection);
+            }, self, socket_info.path);
+        });
+    }
+
+    /** Close the shared event connection (after detach). */
+    _closeEventConnection(): void {
+        const conn = this._eventConnection;
+        this._eventConnection = null;
+        if (conn) conn.shutdown();
+    }
+
     attachEvent(callback: Callback<FbEventManager>): this {
         var self = this;
         const eventid = self.eventid++;
@@ -486,51 +556,28 @@ class Database extends Events.EventEmitter {
             completed = true;
             callback(err, manager);
         };
-        if (process.env.FIREBIRD_DEBUG) {
-            console.log('[fb-debug] Database.attachEvent: calling auxConnection, eventid=%d queue=%d', eventid, self.connection._queue.length);
-        }
-        this.connection.auxConnection(eventid, function (err: any, socket_info: any) {
 
+        self._getEventConnection(eventid, function (err: any, eventConnection?: EventConnection) {
             if (err) {
-                if (process.env.FIREBIRD_DEBUG) {
-                    console.log('[fb-debug] Database.attachEvent: auxConnection error:', err.message);
-                }
                 doError(err, complete);
                 return;
             }
 
             if (process.env.FIREBIRD_DEBUG) {
-                console.log('[fb-debug] Database.attachEvent: auxConnection ok, connecting to aux port %s:%d', socket_info.host, socket_info.port);
+                console.log('[fb-debug] Database.attachEvent: creating FbEventManager eventid=%d', eventid);
             }
 
-            const host = socket_info.path ? '' : resolveEventHost(self.connection.options, socket_info.host);
-
-            const eventConnection = new EventConnection(
-                host, socket_info.port, function(err?: any) {
+            const evt = new FbEventManager(self, eventConnection!.openChannel(), eventid, function (err: any) {
                 if (err) {
-                    if (process.env.FIREBIRD_DEBUG) {
-                        console.log('[fb-debug] Database.attachEvent: EventConnection error:', err.message);
-                    }
                     doError(err, complete);
                     return;
                 }
 
                 if (process.env.FIREBIRD_DEBUG) {
-                    console.log('[fb-debug] Database.attachEvent: EventConnection connected, creating FbEventManager eventid=%d', eventid);
+                    console.log('[fb-debug] Database.attachEvent: FbEventManager ready, eventid=%d', evt.eventid);
                 }
-
-                const evt = new FbEventManager(self, eventConnection, eventid, function (err: any) {
-                    if (err) {
-                        doError(err, complete);
-                        return;
-                    }
-
-                    if (process.env.FIREBIRD_DEBUG) {
-                        console.log('[fb-debug] Database.attachEvent: FbEventManager ready, eventid=%d', evt.eventid);
-                    }
                 complete(err, evt);
-                });
-            }, self, socket_info.path);
+            });
         });
 
         return this;

@@ -509,3 +509,118 @@ describe('op_que_events name validation', () => {
         expect(connection._blr.buffer.readUInt8(1)).toBe(127);
     });
 });
+
+describe('Shared EventConnection channels', () => {
+    function eventPacket(eventId: number, counts: Record<string, number>): Buffer {
+        const parts: Buffer[] = [Buffer.from([1])];
+        for (const [name, count] of Object.entries(counts)) {
+            const cnt = Buffer.alloc(4);
+            cnt.writeInt32LE(count, 0);
+            parts.push(Buffer.from([Buffer.byteLength(name)]), Buffer.from(name), cnt);
+        }
+        const payload = Buffer.concat(parts);
+        const padded = Buffer.alloc((payload.length + 3) & ~3);
+        payload.copy(padded);
+        const head = Buffer.alloc(12);
+        head.writeInt32BE(52, 0); // op_event
+        head.writeInt32BE(1, 4); // db handle
+        head.writeInt32BE(payload.length, 8);
+        const tail = Buffer.alloc(12);
+        tail.writeInt32BE(eventId, 8);
+        return Buffer.concat([head, padded, tail]);
+    }
+
+    function createShared() {
+        const socket = new net.Socket();
+        vi.spyOn(net, 'createConnection').mockReturnValue(socket);
+        const end = vi.spyOn(socket, 'end').mockImplementation(() => socket);
+        const db = { connection: { _emitError: vi.fn() } };
+        const connection = new EventConnection('event-host', 3050, () => {}, db);
+        socket.emit('connect');
+        return { socket, connection, db, end };
+    }
+
+    function channelFor(connection: EventConnection, eventid: number, events: Record<string, number>) {
+        const channel = connection.openChannel();
+        const received: any[] = [];
+        channel.emgr = { eventid, events, _eventBaseline: false };
+        channel.eventcallback = (err, ret) => received.push(err || ret);
+        return { channel, received };
+    }
+
+    it('routes each op_event to the channel that owns its event id', () => {
+        const { socket, connection } = createShared();
+        const a = channelFor(connection, 3, { A: 0 });
+        const b = channelFor(connection, 4, { B: 0 });
+
+        socket.emit('data', eventPacket(4, { B: 2 }));
+        socket.emit('data', eventPacket(9, { A: 5 })); // cancelled id: dropped
+
+        expect(a.received).toEqual([]);
+        expect(b.received).toEqual([{ eventid: 4, events: [{ name: 'B', count: 2 }], counts: { B: 2 } }]);
+        expect(b.channel.emgr.events).toEqual({ B: 2 });
+        socket.destroy();
+    });
+
+    it('keeps the socket open when a channel is released and reports it usable', async () => {
+        const { socket, connection, end } = createShared();
+        const a = channelFor(connection, 3, { A: 0 });
+        await new Promise<void>(resolve => a.channel.release(() => resolve()));
+
+        expect(a.channel._isClosed).toBe(true);
+        expect(connection.channels.size).toBe(0);
+        expect(end).not.toHaveBeenCalled();
+        expect(connection.isUsable()).toBe(true);
+
+        // An unexpected close while no manager listens is not a database error.
+        socket.emit('close');
+        expect(connection.isUsable()).toBe(false);
+        socket.destroy();
+    });
+
+    it('fails every open channel once when the shared socket errors', () => {
+        const { socket, connection, db } = createShared();
+        const a = channelFor(connection, 3, { A: 0 });
+        const b = channelFor(connection, 4, { B: 0 });
+        const failure = new Error('aux socket failed');
+
+        socket.emit('error', failure);
+        socket.emit('close');
+
+        expect(a.received).toEqual([failure]);
+        expect(b.received).toEqual([failure]);
+        expect(a.channel._isClosed).toBe(true);
+        expect(connection.channels.size).toBe(0);
+        expect(db.connection._emitError).not.toHaveBeenCalled();
+    });
+
+    it('shutdown() closes the socket and its channels without an error', () => {
+        const { socket, connection, db, end } = createShared();
+        const a = channelFor(connection, 3, { A: 0 });
+
+        connection.shutdown();
+        socket.emit('close');
+
+        expect(end).toHaveBeenCalledTimes(1);
+        expect(a.received).toEqual([]);
+        expect(a.channel._isClosed).toBe(true);
+        expect(connection.isUsable()).toBe(false);
+        expect(db.connection._emitError).not.toHaveBeenCalled();
+        socket.destroy();
+    });
+
+    it('a manager on a channel releases it on close() instead of ending the socket', async () => {
+        const { connection, end } = createShared();
+        const channel = connection.openChannel();
+        const db = { connection: { _isClosed: false, options: {}, queEvents: vi.fn(), closeEvents: vi.fn() } };
+        const manager = new FbEventManager(db, channel, 5, vi.fn());
+
+        await new Promise<void>(resolve => manager.close(() => resolve()));
+
+        expect(end).not.toHaveBeenCalled();
+        expect(connection.channels.size).toBe(0);
+        expect(manager.getState().state).toBe('CLOSED');
+        expect(connection.isUsable()).toBe(true);
+        connection._socket.destroy();
+    });
+});
