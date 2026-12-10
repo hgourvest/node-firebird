@@ -103,6 +103,14 @@ export type NumericMode = 'lossy' | 'safe' | 'string';
 /** Temporal SQL types selectable in the `dateStrings` option. */
 export type DateStringType = 'DATE' | 'TIME' | 'TIMESTAMP';
 
+/** Options of `db.dropSchema()` (Firebird 6). */
+export type DropSchemaOptions = {
+    /** Also drop the objects the schema contains (`DROP SCHEMA … CASCADE`). */
+    cascade?: boolean;
+    /** Succeed when the schema does not exist (`DROP SCHEMA IF EXISTS`). */
+    ifExists?: boolean;
+};
+
 /** A table locked when the transaction starts (SQL `RESERVING`). */
 export type TableReservation = {
     /** Table name as stored in the metadata: upper case unless created quoted. */
@@ -348,6 +356,7 @@ export interface Database {
     alterTablespace(name: string, filePath: string, callback?: QueryCallback): Database;
     dropTablespace(name: string, callback?: QueryCallback): Database;
     createSchema(schemaName: string, tablespaceName?: string | QueryCallback, callback?: QueryCallback): Database;
+    dropSchema(schemaName: string, options?: DropSchemaOptions | QueryCallback, callback?: QueryCallback): Database;
 
     // Promise / async-await API (see README § Promises / async–await).
     // Pass { withMeta: true } to resolve with the full QueryResult

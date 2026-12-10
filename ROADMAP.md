@@ -68,11 +68,7 @@ A review of what changed in Firebird `master` (Firebird 6, June–December 2026)
 
 ### D. Firebird 6 follow-ups
 
-Items 1 (server-side named parameters), 2 (error messages for Firebird 5.0.x/6 codes), 3 (re-prepare on `isc_old_format`), 4 (Unix domain sockets), 5 (Services API backup and restore switches) and 6 (transaction options) are done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#8-round-4-firebird-6-follow-ups-completed-items).
-
-7. **Schema and savepoint notes**
-   - **No DDL under savepoints:** Firebird 6 forbids DDL while a user savepoint is active (`isc_user_savepoint`), so DDL inside `transaction.savepoint()` fails there. Document it.
-   - **`dropSchema(name, { cascade })` helper:** add one for `DROP SCHEMA … CASCADE`.
+All items are done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#8-round-4-firebird-6-follow-ups-completed-items).
 
 ### E. Parity with pg 8.23, mysql2 3.26 and Postgres.js 4.3
 

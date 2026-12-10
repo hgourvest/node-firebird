@@ -12,7 +12,7 @@ import type Connection from './connection';
 import type Transaction from './transaction';
 import type Statement from './statement';
 import type { BatchCb, StatementCb, InternalQueryOptions } from './wire-types';
-import type { BatchOptions, BatchResult, Isolation, QueryParams, QueryStreamOptions, TransactionCallback, TransactionOptions } from '../types';
+import type { BatchOptions, BatchResult, DropSchemaOptions, Isolation, QueryParams, QueryStreamOptions, TransactionCallback, TransactionOptions } from '../types';
 
 /** Callback for startTransaction: the internal optional-args shape, or the
  *  public TransactionCallback (non-optional transaction) from types.ts. */
@@ -595,6 +595,36 @@ class Database extends Events.EventEmitter {
         let sql = `CREATE SCHEMA ${schemaName}`;
         if (tablespaceName) {
             sql += ` TABLESPACE ${tablespaceName}`;
+        }
+        return this.execute(sql, [], callback);
+    }
+
+    /**
+     * Drop a schema.
+     * Supported in Firebird 6.0+ (Protocol 20+).
+     *
+     * Without `cascade` the server refuses to drop a schema that still has
+     * objects; with it, the schema's tables, views, procedures and other
+     * objects are dropped too.
+     *
+     * @param {string} schemaName - The name of the schema.
+     * @param {object} [options] - `{ cascade?: boolean, ifExists?: boolean }`.
+     * @param {function} [callback] - Asynchronous completion callback.
+     * @returns {Database}
+     */
+    dropSchema(schemaName: string, options?: DropSchemaOptions | Callback, callback?: Callback): this {
+        if (typeof options === 'function') {
+            callback = options;
+            options = undefined;
+        }
+        const opts = options || {};
+        let sql = 'DROP SCHEMA ';
+        if (opts.ifExists) {
+            sql += 'IF EXISTS ';
+        }
+        sql += schemaName;
+        if (opts.cascade) {
+            sql += ' CASCADE';
         }
         return this.execute(sql, [], callback);
     }
