@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import { fromCallback, toError, type Callback, type SimpleCallback } from './callback';
 import Const from './wire/const';
-import { escape } from './utils';
+import { escape, wireOnlyTransactionOptions } from './utils';
 import { parseNamedPlaceholders } from './named-params';
 import { makeSqlTag, type SqlTag } from './sql-template';
 import { resolveKeyTransform, setCell } from './wire/xsqlvar';
@@ -948,6 +948,12 @@ export class NativeDatabase extends Events.EventEmitter {
         if (typeof options === 'function') {
             callback = options;
             options = undefined;
+        }
+        const wireOnly = wireOnlyTransactionOptions(options);
+        if (wireOnly.length) {
+            const err = new Error(wireOnly.join(', ') + ' not supported by the native backend; use the wire backend');
+            process.nextTick(() => { if (callback) (callback as any)(err); });
+            return this;
         }
         const txOpts = mapTransactionOptions(options);
         const diagStart = hasTransactionSubscribers() ? nowMs() : 0;

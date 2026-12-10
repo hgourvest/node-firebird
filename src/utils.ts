@@ -188,6 +188,20 @@ export const escape = function(value: any, protocolVersion?: number): string {
 export function noop(): void {}
 
 /**
+ * Transaction options only the wire backend can put in a TPB; the native and
+ * WASM drivers have no way to express them.
+ */
+export function wireOnlyTransactionOptions(options: unknown): string[] {
+    if (!options || typeof options !== 'object' || Array.isArray(options)) return [];
+    const o = options as { snapshotNumber?: unknown; autoReleaseTempBlobId?: unknown; reserving?: unknown[] };
+    const names: string[] = [];
+    if (o.snapshotNumber != null) names.push('snapshotNumber');
+    if (o.autoReleaseTempBlobId) names.push('autoReleaseTempBlobId');
+    if (o.reserving && o.reserving.length) names.push('reserving');
+    return names;
+}
+
+/**
  * Build the isc_dpb_search_path value from the defaultSchema / searchPath
  * options (Firebird 6.0 / protocol 20+). There is no "default schema" DPB
  * tag in Firebird: CURRENT_SCHEMA is simply the first existing schema of

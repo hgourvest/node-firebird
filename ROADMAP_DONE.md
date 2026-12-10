@@ -361,3 +361,12 @@ D5. **Services API: backup, restore and statistics switches** ✅ Implemented
      - `nogarbagecollect` was only read under its misspelling `nogarbasecollect`, which still works.
      - A service attach without `database` crashed with an uncaught `TypeError`.
    - **Tests:** `test/service-switches.js` decodes the SPB each option sends and runs the switches against Firebird 3–6.
+
+D6. **Transaction options** ✅ Implemented
+   - **Deliverables:**
+     - `Firebird.ISOLATION_READ_COMMITTED_READ_CONSISTENCY` (`isc_tpb_read_consistency`, Firebird 4+). The native and WASM backends map it to READ COMMITTED, which Firebird 4+ runs as read consistency by default.
+     - `snapshotNumber` (`isc_tpb_at_snapshot_number`, Firebird 4+) shares an active transaction's snapshot. It implies SNAPSHOT isolation.
+     - `autoReleaseTempBlobId` (`isc_tpb_auto_release_temp_blobid`, Firebird 5+).
+     - `reserving` replaces the commented-out TODO. It sends SQL `RESERVING` as `isc_tpb_lock_read`/`lock_write`, then `isc_tpb_lock_table_schema` on Firebird 6, then the lock type.
+     - The native and WASM backends reject the last three options instead of dropping them.
+   - **Tests:** `test/transaction-options.js` checks the TPB bytes and runs each option against Firebird 3–6. `test/api-backends.js` covers the rejection.

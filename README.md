@@ -545,8 +545,32 @@ const options = {
     readOnly: false,
     wait: true,
     waitTimeout: 0,
+    // the options below are optional and supported by the wire backend only
+    snapshotNumber: undefined,      // Firebird 4+: share another transaction's snapshot
+    autoReleaseTempBlobId: false,   // Firebird 5+
+    reserving: [],                  // tables to lock at start (SQL RESERVING)
 };
 ```
+
+- **`ISOLATION_READ_COMMITTED_READ_CONSISTENCY`** (Firebird 4+): each statement sees one consistent snapshot of committed data. With the server's default `ReadConsistency = 1`, every READ COMMITTED transaction already runs this way.
+- **`snapshotNumber`** (Firebird 4+): starts a SNAPSHOT transaction that sees the database as another transaction does. Read the number there with `RDB$GET_CONTEXT('SYSTEM', 'SNAPSHOT_NUMBER')`; that transaction must still be active. Implies `ISOLATION_REPEATABLE_READ` when `isolation` is not given.
+- **`autoReleaseTempBlobId`** (Firebird 5+): releases a temporary BLOB id as soon as it has been used.
+- **`reserving`**: locks tables when the transaction starts. Each entry is `{ table, schema?, mode?: 'read' | 'write', lock?: 'shared' | 'protected' | 'exclusive' }`; the defaults are `'read'` and `'shared'`. Table and schema names are matched as stored, so unquoted names are upper case. `schema` needs Firebird 6.
+
+```js
+const source = await db.transactionAsync(Firebird.ISOLATION_REPEATABLE_READ);
+const [{ SN }] = await source.queryAsync(
+    "SELECT RDB$GET_CONTEXT('SYSTEM', 'SNAPSHOT_NUMBER') AS SN FROM RDB$DATABASE");
+// a second transaction (on any connection) that sees exactly what `source` sees
+const twin = await db.transactionAsync({ snapshotNumber: SN });
+
+const tx = await db.transactionAsync({
+    isolation: Firebird.ISOLATION_REPEATABLE_READ,
+    reserving: [{ table: 'ORDERS', schema: 'PUBLIC', mode: 'write', lock: 'protected' }],
+});
+```
+
+The native and WASM backends reject `snapshotNumber`, `autoReleaseTempBlobId` and `reserving` rather than ignore them.
 
 ### Transaction methods
 
@@ -1377,6 +1401,7 @@ Larger batches use more memory per batch and delay the first row of a stream sli
 - `Firebird.ISOLATION_REPEATABLE_READ`
 - `Firebird.ISOLATION_SERIALIZABLE`
 - `Firebird.ISOLATION_READ_COMMITTED_READ_ONLY`
+- `Firebird.ISOLATION_READ_COMMITTED_READ_CONSISTENCY` (Firebird 4+)
 
 ```js
 Firebird.attach(options, function (err, db) {

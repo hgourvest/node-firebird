@@ -574,6 +574,10 @@ const tpb = {
     isc_tpb_restart_requests : 19,
     isc_tpb_no_auto_undo : 20,
     isc_tpb_lock_timeout : 21, // >= FB20
+    isc_tpb_read_consistency : 22, // >= FB40
+    isc_tpb_at_snapshot_number : 23, // >= FB40
+    isc_tpb_auto_release_temp_blobid : 24, // >= FB50
+    isc_tpb_lock_table_schema : 25, // >= FB60
 };
 
 const transactionIsolation = {
@@ -582,6 +586,7 @@ const transactionIsolation = {
     ISOLATION_REPEATABLE_READ          : [tpb.isc_tpb_concurrency],
     ISOLATION_SERIALIZABLE             : [tpb.isc_tpb_consistency],
     ISOLATION_READ_COMMITTED_READ_ONLY : [tpb.isc_tpb_read_committed, tpb.isc_tpb_no_rec_version],
+    ISOLATION_READ_COMMITTED_READ_CONSISTENCY : [tpb.isc_tpb_read_committed, tpb.isc_tpb_read_consistency],
 };
 
 /*************************/

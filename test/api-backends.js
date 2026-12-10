@@ -341,6 +341,18 @@ for (const backend of BACKENDS) {
             assert.strictEqual(d.BORN, '2020-02-29');
         });
 
+        test('wire-only transaction options are sent or rejected, never dropped', async () => {
+            const wireOnly = { autoReleaseTempBlobId: true };
+            if (backend.name === 'wire') {
+                // what the server makes of the TPB is covered in transaction-options.js
+                return;
+            }
+            await assert.rejects(db.transactionAsync(wireOnly), /autoReleaseTempBlobId not supported by the .* backend/);
+            // the connection stays usable
+            const tx = await db.transactionAsync({ isolation: Firebird.ISOLATION_READ_COMMITTED_READ_CONSISTENCY });
+            await tx.commitAsync();
+        });
+
         test('pool hands out working connections', async () => {
             const pool = Firebird.pool(2, options);
             try {
