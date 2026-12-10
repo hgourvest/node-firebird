@@ -72,5 +72,8 @@
         "oxlint": "^0.15.11",
         "typescript": "^7.0.2",
         "vitest": "^4.1.11"
+    },
+    "overrides": {
+        "node-gyp": "^13.2.0"
     }
 }
