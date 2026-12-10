@@ -121,4 +121,51 @@ describe('Prepared-statement cache (statementCacheSize)', function () {
             await plain.detachAsync();
         }
     });
+    describe('after DDL from another connection (Firebird 6 isc_old_format)', function () {
+        // Firebird 6 refuses to execute a statement prepared before DDL on an
+        // object it uses ("Statement format outdated, need to be
+        // reprepared"); older servers re-validate silently. Either way a
+        // cached statement must keep working.
+        let other;
+
+        beforeAll(async function () {
+            await db.queryAsync('CREATE TABLE ddl_cache (id INT, v VARCHAR(10))');
+            await db.queryAsync("INSERT INTO ddl_cache VALUES (1, 'x')");
+            other = await Firebird.attachAsync(Config.extends(config, { statementCacheSize: 0 }));
+        });
+
+        afterAll(async function () {
+            if (other) await other.detachAsync();
+        });
+
+        it('re-prepares a cached SELECT', async function () {
+            const SQL = 'SELECT id, v FROM ddl_cache ORDER BY id';
+            await db.queryAsync(SQL);
+            assert.ok(cache().has(SQL));
+            await other.queryAsync('ALTER TABLE ddl_cache ALTER v TYPE VARCHAR(20)');
+            const rows = await db.queryAsync(SQL);
+            assert.deepStrictEqual(rows.map(r => r.id), [1]);
+        });
+
+        it('re-prepares a cached INSERT and runs it exactly once', async function () {
+            const SQL = 'INSERT INTO ddl_cache (id, v) VALUES (?, ?)';
+            await db.queryAsync(SQL, [2, 'y']);
+            await other.queryAsync('ALTER TABLE ddl_cache ADD w INT');
+            await db.queryAsync(SQL, [3, 'z']);
+            const rows = await db.queryAsync('SELECT id FROM ddl_cache WHERE id = 3');
+            assert.strictEqual(rows.length, 1);
+        });
+
+        it('re-prepares a cached batch statement (Firebird 4.0+)', async function (ctx) {
+            const Const = require('../lib/wire/const');
+            if (db.connection.accept.protocolVersion < Const.PROTOCOL_VERSION16) return ctx.skip();
+            const SQL = 'INSERT INTO ddl_cache (id, v) VALUES (?, ?)';
+            await db.executeBatchAsync(SQL, [[4, 'a']]);
+            await other.queryAsync('ALTER TABLE ddl_cache DROP w');
+            const result = await db.executeBatchAsync(SQL, [[5, 'b'], [6, 'c']]);
+            assert.strictEqual(result.recordCount, 2);
+            const rows = await db.queryAsync('SELECT id FROM ddl_cache WHERE id >= 5 ORDER BY id');
+            assert.deepStrictEqual(rows.map(r => r.id), [5, 6]);
+        });
+    });
 });
