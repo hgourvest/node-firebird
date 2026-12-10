@@ -451,6 +451,15 @@ function startMockServer(onClient) {
     });
 }
 
+/** Like startMockServer, on a Unix domain socket at `socketPath`. */
+function startMockUnixServer(socketPath, onClient) {
+    return new Promise((resolve, reject) => {
+        const server = net.createServer(onClient);
+        server.on('error', reject);
+        server.listen(socketPath, () => resolve({ server }));
+    });
+}
+
 function stopMockServer(server) {
     return new Promise(resolve => server.close(resolve));
 }
@@ -1869,5 +1878,96 @@ describe('Packet reassembly – responses split across TCP chunks (A1)', functio
         // the first chunk announces the opaque length; the other 255 chunks
         // are only queued until it is reached (previously: one concat each)
         assert.ok(concats <= 2, `expected at most 2 Buffer.concat calls, got ${concats}`);
+    });
+});
+
+describe('Unix domain sockets (Firebird 6 RemoteServiceUnixSocket) – mock server', function () {
+    const os = require('os');
+    const fs = require('fs');
+    const path = require('path');
+
+    let dir;
+
+    beforeEach(function (ctx) {
+        if (process.platform === 'win32') return ctx.skip();
+        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-uds-'));
+    });
+
+    afterEach(function () {
+        if (dir) fs.rmSync(dir, { recursive: true, force: true });
+        dir = undefined;
+    });
+
+    function handler(onConnectRequest) {
+        return socket => makeDispatcher(socket, (s, opcode) => {
+            if (opcode === Const.op_connect) {
+                s.write(buildOpAcceptData('Legacy_Auth'));
+            } else if (opcode === Const.op_attach || opcode === Const.op_create) {
+                s.write(buildOpResponse(42));
+            } else if (opcode === Const.op_connect_request && onConnectRequest) {
+                onConnectRequest(s);
+            } else if (opcode === Const.op_detach) {
+                s.write(buildOpResponse(0));
+                s.end();
+            }
+        });
+    }
+
+    function attachOver(socketPath) {
+        return new Promise((resolve, reject) => Firebird.attach({
+            socketPath,
+            // host/port must be ignored when socketPath is set
+            host: '192.0.2.1',
+            port: 1,
+            database: '/mock/test.fdb',
+            user: 'SYSDBA',
+            password: 'masterkey',
+        }, (err, d) => (err ? reject(err) : resolve(d))));
+    }
+
+    it('attaches through socketPath (and a unix:// string)', async function () {
+        const socketPath = path.join(dir, 'firebird.sock');
+        let accepted = 0;
+        const { server } = await startMockUnixServer(socketPath, socket => {
+            accepted++;
+            handler()(socket);
+        });
+        try {
+            const db = await attachOver(socketPath);
+            await new Promise((resolve, reject) => db.detach(e => (e ? reject(e) : resolve())));
+            const db2 = await new Promise((resolve, reject) => Firebird.attach(
+                'unix://' + socketPath + ':/mock/test.fdb', (err, d) => (err ? reject(err) : resolve(d))));
+            await new Promise((resolve, reject) => db2.detach(e => (e ? reject(e) : resolve())));
+            assert.strictEqual(accepted, 2);
+        } finally {
+            await stopMockServer(server);
+        }
+    });
+
+    it('resolves the event socket the server names against the client socket directory', async function () {
+        const socketPath = path.join(dir, 'firebird.sock');
+        // The server reports the path in its own filesystem view (e.g. inside
+        // a container); only the file name is meaningful to the client.
+        const { server } = await startMockUnixServer(socketPath, handler(s => {
+            const w = new XdrWriter(64);
+            w.addInt(Const.op_response);
+            w.addInt(0);
+            w.addInt(0); w.addInt(0);
+            w.addString('/run/firebird/fb_event.77.3', 'utf8');
+            w.addInt(Const.isc_arg_end);
+            s.write(w.getData());
+        }));
+        try {
+            const db = await attachOver(socketPath);
+            try {
+                const info = await new Promise((resolve, reject) =>
+                    db.connection.auxConnection((err, i) => (err ? reject(err) : resolve(i))));
+                assert.strictEqual(info.path, path.join(dir, 'fb_event.77.3'));
+            } finally {
+                await new Promise((resolve, reject) => db.detach(e => (e ? reject(e) : resolve())));
+            }
+        } finally {
+            await stopMockServer(server);
+        }
     });
 });

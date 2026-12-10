@@ -189,6 +189,25 @@ describe('Connection URI strings (firebird://...)', function () {
             assert.strictEqual(o.database, 'employee');
         });
 
+        it('should parse Firebird 6 unix://<socket>:<database> strings', function () {
+            assert.deepStrictEqual(
+                parseConnectionString('unix:///run/firebird/firebird.sock:/db/mydb.fdb'),
+                { socketPath: '/run/firebird/firebird.sock', database: '/db/mydb.fdb' });
+            assert.deepStrictEqual(
+                parseConnectionString('unix:///run/firebird/firebird.sock:employee'),
+                { socketPath: '/run/firebird/firebird.sock', database: 'employee' });
+            assert.deepStrictEqual(
+                parseConnectionString('unix://C:\\firebird\\firebird.sock:C:\\db\\mydb.fdb'),
+                { socketPath: 'C:\\firebird\\firebird.sock', database: 'C:\\db\\mydb.fdb' });
+        });
+
+        it('should reject unix:// strings without a socket path or database', function () {
+            assert.throws(() => parseConnectionString('unix:///run/firebird/firebird.sock'),
+                /expected unix:\/\/<socket path>:<database>/);
+            assert.throws(() => parseConnectionString('unix://:employee'),
+                /expected unix:\/\/<socket path>:<database>/);
+        });
+
         it('should still reject other URI schemes', function () {
             assert.throws(() => parseConnectionString('postgres://localhost/db'),
                 /Unsupported connection URI scheme/);

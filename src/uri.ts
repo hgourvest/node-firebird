@@ -228,9 +228,38 @@ const URI_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//;
  * there is no scheme.
  */
 export function parseConnectionString(str: string): Options {
+    if (/^unix:\/\//i.test(str))
+        return parseUnixConnectionString(str);
     return URI_SCHEME.test(str)
         ? parseConnectionUri(str)
         : parseOldStyleConnectionString(str);
+}
+
+/**
+ * Parse Firebird 6's Unix domain socket connection string:
+ *
+ *   unix://<socket path>:<database path or alias>
+ *
+ *   unix:///run/firebird/firebird.sock:/db/mydb.fdb
+ *   unix:///run/firebird/firebird.sock:employee
+ *   unix://C:\firebird\firebird.sock:C:\db\mydb.fdb
+ *
+ * The socket path cannot contain ":" except for a Windows drive letter
+ * (the same rule as Firebird's). Like traditional strings, it carries no
+ * credentials or options.
+ */
+export function parseUnixConnectionString(str: string): Options {
+    var rest = str.slice('unix://'.length);
+    // skip a Windows drive letter ("C:\...") when looking for the separator
+    var from = /^[A-Za-z]:[\\/]/.test(rest) ? 2 : 0;
+    var colon = rest.indexOf(':', from);
+    var socketPath = colon === -1 ? '' : rest.slice(0, colon);
+    var database = colon === -1 ? '' : rest.slice(colon + 1);
+    if (!socketPath || !database) {
+        throw new Error('Invalid connection string "' + str +
+            '" (expected unix://<socket path>:<database>)');
+    }
+    return { socketPath: socketPath, database: database } as Options;
 }
 
 /**

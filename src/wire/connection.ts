@@ -52,6 +52,8 @@ export interface AuxSocketInfo {
     family: number;
     port: number;
     host: string;
+    /** Unix domain socket of the event channel (main connection over a socket) */
+    path?: string;
 }
 
 export interface ParsedCryptKeys {
@@ -293,7 +295,8 @@ class Connection {
         this._socket = new Socket(port, host,
             options.enableKeepAlive !== false,
             options.keepAliveInitialDelay,
-            options.ipFamily);
+            options.ipFamily,
+            options.socketPath);
         this._pending = [];
         this._isOpened = false;
         this._isClosed = false;
@@ -3063,11 +3066,26 @@ class Connection {
                 return;
             }
             var buf = ret!.buffer!;
-            var socket_info: AuxSocketInfo = {
-                family: buf.readInt16BE(0),
-                port: buf.readUInt16BE(2),
-                host: buf.readUInt8(4) + '.' + buf.readUInt8(5) + '.' + buf.readUInt8(6) + '.' + buf.readUInt8(7)
-            };
+            var socket_info: AuxSocketInfo;
+            if (self.options.socketPath) {
+                // Over a Unix domain socket the server answers with the path
+                // of a second socket it listens on for this event channel
+                // (fb_event.<pid>.<n> next to RemoteServiceUnixSocket).
+                // The path is in the server's filesystem view; Firebird always
+                // puts it in the directory of the main socket, so resolve the
+                // name against the directory of our own socketPath (which
+                // also works when the socket is bind-mounted from a
+                // container under another path).
+                var advertised = buf.toString('utf8');
+                var name = advertised.slice(Math.max(advertised.lastIndexOf('/'), advertised.lastIndexOf('\\')) + 1);
+                socket_info = { family: 0, port: 0, host: '', path: path.join(path.dirname(self.options.socketPath), name) };
+            } else {
+                socket_info = {
+                    family: buf.readInt16BE(0),
+                    port: buf.readUInt16BE(2),
+                    host: buf.readUInt8(4) + '.' + buf.readUInt8(5) + '.' + buf.readUInt8(6) + '.' + buf.readUInt8(7)
+                };
+            }
 
             if (process.env.FIREBIRD_DEBUG) {
                 console.log('[fb-debug] auxConnection: op_response ok → aux family=%d port=%d host=%s queue=%d',

@@ -68,15 +68,7 @@ A review of what changed in Firebird `master` (Firebird 6, June–December 2026)
 
 ### D. Firebird 6 follow-ups
 
-Items 1 (server-side named parameters) and 2 (error messages for Firebird 5.0.x/6 codes) are done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#8-round-4-firebird-6-follow-ups-completed-items).
-
-3. **Re-prepare on `isc_old_format`**
-   - **Problem:** Firebird 6's shared metadata cache raises "Statement format outdated, need to be reprepared" when an object changes under a prepared statement. The server retries internally a few times, but the error can still reach the client.
-   - **Deliverable:** the statement cache (`statementCacheSize`) evicts the statement and re-prepares it once.
-
-4. **Unix domain sockets ([firebird#9033](https://github.com/FirebirdSQL/firebird/pull/9034))**
-   - **Firebird 6 behaviour:** the server can listen on `RemoteServiceUnixSocket` with the same wire protocol (`unix:///run/firebird/firebird.sock:/db/mydb.fdb`). Event connections use a second socket in the same directory.
-   - **Deliverables:** a `socketPath` option and a `unix://` URI form, via `net.connect({ path })`. This is the counterpart of `mysql2`'s `socketPath` and `pg`'s socket-directory `host`.
+Items 1 (server-side named parameters), 2 (error messages for Firebird 5.0.x/6 codes), 3 (re-prepare on `isc_old_format`) and 4 (Unix domain sockets) are done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#8-round-4-firebird-6-follow-ups-completed-items).
 
 5. **Services API: backup and restore switches**
    - **Firebird 6 additions:**

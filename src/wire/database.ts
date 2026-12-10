@@ -503,7 +503,7 @@ class Database extends Events.EventEmitter {
                 console.log('[fb-debug] Database.attachEvent: auxConnection ok, connecting to aux port %s:%d', socket_info.host, socket_info.port);
             }
 
-            const host = resolveEventHost(self.connection.options, socket_info.host);
+            const host = socket_info.path ? '' : resolveEventHost(self.connection.options, socket_info.host);
 
             const eventConnection = new EventConnection(
                 host, socket_info.port, function(err?: any) {
@@ -530,7 +530,7 @@ class Database extends Events.EventEmitter {
                     }
                 complete(err, evt);
                 });
-            }, self);
+            }, self, socket_info.path);
         });
 
         return this;
