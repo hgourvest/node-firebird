@@ -401,12 +401,28 @@ export function nestCell(row: Record<string, unknown>, table: string | undefined
     if (table === undefined) {
         return row;
     }
-    let nested = row[table] as Record<string, unknown> | undefined;
+    let nested = (Object.prototype.hasOwnProperty.call(row, table) ? row[table] : undefined) as Record<string, unknown> | undefined;
     if (!nested) {
         nested = {};
-        row[table] = nested;
+        setCell(row, table, nested);
     }
     return nested;
+}
+
+/**
+ * Store a cell in a row object. A plain `row[key] = value` with the key
+ * `__proto__` (a column alias or table name, which can come from data or
+ * user input) does not store the value: it replaces the row's prototype, so
+ * an object value — a parsed JSON column with jsonAsObject, a nestTables
+ * sub-object — makes the row inherit its properties. That key is defined as
+ * an own property instead, like any other column.
+ */
+export function setCell(row: Record<string | number, unknown>, key: string | number, value: unknown): void {
+    if (key === '__proto__') {
+        Object.defineProperty(row, key, { value, writable: true, enumerable: true, configurable: true });
+    } else {
+        row[key] = value;
+    }
 }
 
 //------------------------------------------------------
