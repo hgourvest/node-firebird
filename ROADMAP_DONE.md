@@ -370,3 +370,10 @@ D6. **Transaction options** ✅ Implemented
      - `reserving` replaces the commented-out TODO. It sends SQL `RESERVING` as `isc_tpb_lock_read`/`lock_write`, then `isc_tpb_lock_table_schema` on Firebird 6, then the lock type.
      - The native and WASM backends reject the last three options instead of dropping them.
    - **Tests:** `test/transaction-options.js` checks the TPB bytes and runs each option against Firebird 3–6. `test/api-backends.js` covers the rejection.
+
+D7. **Schema and savepoint notes** ✅ Implemented
+   - **Deliverables:**
+     - `db.dropSchema(name, { cascade, ifExists })` for `DROP SCHEMA [IF EXISTS] … [CASCADE]` (Firebird 6).
+     - The README documents that Firebird 6 refuses DDL while a user savepoint is active.
+   - **Bug found on the way:** after `work` failed, `transaction.savepoint()` rolled back to the savepoint but never released it. The savepoint stayed active for the rest of the transaction, so on Firebird 6 every later DDL in that transaction failed. All three backends now release it after the rollback.
+   - **Tests:** `test/tablespaces.js` (DDL and live `dropSchema`), `test/savepoints.js` (DDL under a savepoint) and `test/api-backends.js` (release after rollback, on all three backends).

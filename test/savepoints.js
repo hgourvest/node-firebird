@@ -95,6 +95,23 @@ describe('transaction.savepoint', function () {
         assert.deepStrictEqual(await ids(db), [10, 12]);
     });
 
+    it('DDL inside a savepoint fails on Firebird 6 and leaves the transaction usable', async function () {
+        const [{ V }] = await db.queryAsync("SELECT RDB$GET_CONTEXT('SYSTEM', 'ENGINE_VERSION') AS V FROM RDB$DATABASE");
+        const tx = await db.transactionAsync();
+        try {
+            const ddl = tx.savepoint(() => tx.queryAsync('CREATE TABLE SP_DDL (ID INTEGER)'));
+            if (parseInt(V, 10) >= 6) {
+                await assert.rejects(ddl, /DDL prohibited/);
+                // the same DDL outside the savepoint is fine
+                await tx.queryAsync('CREATE TABLE SP_DDL (ID INTEGER)');
+            } else {
+                await ddl;
+            }
+        } finally {
+            await tx.rollbackAsync();
+        }
+    });
+
     it('propagates the work error unchanged', async function () {
         const tx = await db.transactionAsync();
         try {

@@ -129,6 +129,10 @@ class Transaction {
                 // changes
                 try {
                     await this.queryAsync('ROLLBACK TO SAVEPOINT ' + name);
+                    // ROLLBACK TO keeps the savepoint; release it, or it stays
+                    // active for the rest of the transaction (Firebird 6 then
+                    // refuses all DDL in it)
+                    await this.queryAsync('RELEASE SAVEPOINT ' + name);
                 } catch (rollbackErr: any) {
                     // the original failure matters more; keep the rollback
                     // failure attached for diagnosis

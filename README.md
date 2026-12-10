@@ -533,6 +533,7 @@ sequenceDiagram
 - `db.alterTablespace(name, filePath, function(err, result))` - Alter an existing tablespace physical location (FB >= 6.0)
 - `db.dropTablespace(name, function(err, result))` - Drop a tablespace (FB >= 6.0)
 - `db.createSchema(schemaName, [tablespaceName], function(err, result))` - Create a schema/namespace, optionally binding it to a tablespace (FB >= 6.0)
+- `db.dropSchema(schemaName, [{ cascade, ifExists }], function(err, result))` - Drop a schema (FB >= 6.0). Without `cascade` the server refuses a schema that still has objects; with it, they are dropped too. `ifExists` makes a missing schema a no-op.
 
 ### Transaction options
 
@@ -1465,6 +1466,13 @@ work back — only a `work` failure does.
 > (`Promise.all`): Firebird's `RELEASE SAVEPOINT` also releases every
 > savepoint created after it, so interleaved siblings would release each
 > other. Nested (awaited) savepoints are fine.
+
+> **Firebird 6: no DDL inside a savepoint.** Firebird 6 refuses DDL while a
+> user savepoint is active ("Running under user savepoint NF_SP_1, DDL
+> prohibited"), so `CREATE`/`ALTER`/`DROP` inside `transaction.savepoint()`
+> fails there. Run DDL in the transaction outside the savepoint, or in its
+> own transaction. DML inside savepoints is unaffected, and Firebird 5 and
+> older allow DDL there.
 
 ### Driver Events
 

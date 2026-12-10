@@ -341,6 +341,17 @@ for (const backend of BACKENDS) {
             assert.strictEqual(d.BORN, '2020-02-29');
         });
 
+        test('a failed savepoint is rolled back and released', async () => {
+            const tx = await db.transactionAsync();
+            try {
+                await assert.rejects(tx.savepoint(() => { throw new Error('undo'); }), /undo/);
+                // already released: releasing it again finds no such savepoint
+                await assert.rejects(tx.queryAsync('RELEASE SAVEPOINT NF_SP_1'), /savepoint/i);
+            } finally {
+                await tx.rollbackAsync();
+            }
+        });
+
         test('wire-only transaction options are sent or rejected, never dropped', async () => {
             const wireOnly = { autoReleaseTempBlobId: true };
             if (backend.name === 'wire') {
