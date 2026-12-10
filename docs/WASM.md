@@ -134,13 +134,23 @@ A `{ wasm: true }` database also has:
 
 The adapter converts values to the `node-firebird` conventions. `NUMERIC` and `BIGINT` follow
 `numericMode`. `DATE`, `TIME` and `TIMESTAMP` become local-time `Date` objects, or strings with
-`dateStrings`. Binary BLOBs are `Buffer`s and text BLOBs are strings. A single-row `RETURNING` or
+`dateStrings`. `TIMESTAMP WITH TIME ZONE` and `TIME WITH TIME ZONE` become `Date` objects of the
+UTC instant (a time on 1970-01-01 UTC), and a `Date` parameter binds that instant, as on the wire
+protocol. `searchPath` and `defaultSchema` work. Binary BLOBs are `Buffer`s and text BLOBs are strings. A single-row `RETURNING` or
 `EXECUTE PROCEDURE` returns an object, and plain DML returns `undefined`. `withMeta`, named
 placeholders, `transformKeys`/`lowercase_keys`, savepoints, `commitRetaining` and
 `diagnostics_channel` events all work. Some things differ from the wire protocol:
 
 - **Engine version.** `firebird-wasm` 0.30 embeds a **Firebird 6.0** engine (ODS 14.0). Your SQL
   sees Firebird 6 behaviour, including SQL schemas (`PUBLIC`).
+- **No time zone region data.** `firebird-wasm` 0.30 is built without ICU time zone data, so the
+  engine treats a region such as `'Europe/Bucharest'` as UTC (offsets like `'+02:00'` are exact),
+  and `RDB$TIME_ZONE_UTIL` fails. Zoned values are read the way the engine stores them. On a build
+  with the data, regions are resolved with their real offsets.
+- **One session per database.** Every connection to a database shares the engine's single
+  session. The adapter switches the session's search path before each statement of a connection
+  whose `searchPath` / `defaultSchema` differs from the last one used, but other session state you
+  change with `SET` (for example `SET TIME ZONE`) applies to every connection.
 - **Server-only features don't exist.** There are no Service Manager calls (`backup`, `restore`,
   traces, users), no `POST_EVENT` subscriptions (`attachEvent`), no wire encryption or
   compression, and no authentication. `user`, `password`, `host` and `port` are ignored.
