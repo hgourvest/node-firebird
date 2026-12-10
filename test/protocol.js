@@ -169,41 +169,109 @@ describe('Test Firebird 3.0, 4.0, 5.0, and 6.0 protocol support', function () {
             assert.strictEqual(Const.isc_dpb_max_inline_blob_size, 104);
         });
 
-        it('should parse op_inline_blob packets and populate cache', function () {
-            const { XdrWriter, XdrReader } = require('../lib/wire/serialize');
-            const Connection = require('../lib/wire/connection');
-
-            // Encode: op_inline_blob, tran_id=123, blob_id={high:10, low:20}, blob_data="hello inline"
-            const writer = new XdrWriter();
+        // op_inline_blob as Firebird sends it (remote/protocol.cpp): tran id,
+        // blob id, blob info (opaque), blob data (opaque of segments, each a
+        // little-endian USHORT length + bytes)
+        function addInlineBlob(writer, blobId, segments) {
             writer.addInt(Const.op_inline_blob);
-            writer.addInt(123); // tran_id
-            writer.addQuad({ high: 10, low: 20 });
-            
-            const payload = Buffer.from('hello inline', 'utf8');
-            writer.addInt(payload.length);
-            writer.addBuffer(payload);
-            writer.addAlignment(payload.length);
+            writer.addInt(123); // p_tran_id
+            writer.addQuad(blobId);
+            const info = Buffer.from([7, 1, 0, 0, 1]); // isc_info_blob_type: segmented, isc_info_end
+            writer.addInt(info.length);
+            writer.addBuffer(info);
+            writer.addAlignment(info.length);
+            const data = Buffer.concat(segments.map((seg) => {
+                const len = Buffer.alloc(2);
+                len.writeUInt16LE(seg.length, 0);
+                return Buffer.concat([len, seg]);
+            }));
+            writer.addInt(data.length);
+            writer.addBuffer(data);
+            writer.addAlignment(data.length);
+        }
 
-            // Followed by op_response with status (we'll just use a dummy status list ending with end)
+        function addOpResponse(writer) {
             writer.addInt(Const.op_response);
             writer.addInt(0); // handle
             writer.addQuad({ high: 0, low: 0 }); // oid
             writer.addInt(0); // buffer (empty array)
             writer.addInt(Const.isc_arg_end); // end status list
+        }
+
+        it('should parse op_inline_blob packets (blob info + segmented data) and stage the data', function () {
+            const { XdrWriter, XdrReader } = require('../lib/wire/serialize');
+            const Connection = require('../lib/wire/connection');
+
+            const writer = new XdrWriter();
+            addInlineBlob(writer, { high: 10, low: 20 }, [Buffer.from('hello '), Buffer.from('inline')]);
+            addOpResponse(writer);
 
             const reader = new XdrReader(writer.buffer.slice(0, writer.pos));
-            const cnx = {
-                _inlineBlobs: null
-            };
-
-            Connection.decodeResponse(reader, {}, cnx, false, function (err, res) {
+            const cnx = { _inlineBlobs: null };
+            let delivered = false;
+            Connection.decodeResponse(reader, {}, cnx, false, function (err) {
                 assert.ifError(err);
-                assert.ok(cnx._inlineBlobs);
-                const cacheKey = '10:20';
-                assert.ok(cnx._inlineBlobs.has(cacheKey));
-                const cachedData = cnx._inlineBlobs.get(cacheKey);
-                assert.strictEqual(cachedData.toString('utf8'), 'hello inline');
+                delivered = true;
             });
+            assert.ok(delivered, 'the op_response after the inline blob is delivered');
+            assert.strictEqual(reader.pos, reader.buffer.length);
+            assert.strictEqual(cnx._inlineBlobs.get('10:20').toString('utf8'), 'hello inline');
+        });
+
+        it('should take inline blobs sent between the rows of a fetch batch', function () {
+            const { XdrWriter, XdrReader } = require('../lib/wire/serialize');
+            const { SQLVarInt, SQLVarBlob } = require('../lib/wire/xsqlvar');
+            const Connection = require('../lib/wire/connection');
+
+            // [inline 0:1][row 1][inline 0:1 again, reused temp id][row 2][end]
+            const writer = new XdrWriter();
+            addInlineBlob(writer, { high: 0, low: 1 }, [Buffer.from('first')]);
+            writer.addInt(Const.op_fetch_response);
+            writer.addInt(0); writer.addInt(1);
+            writer.addInt(0); // null bitmap + padding
+            writer.addInt(1);
+            writer.addQuad({ high: 0, low: 1 });
+            addInlineBlob(writer, { high: 0, low: 1 }, [Buffer.from('sec'), Buffer.from('ond')]);
+            writer.addInt(Const.op_fetch_response);
+            writer.addInt(0); writer.addInt(1);
+            writer.addInt(0);
+            writer.addInt(2);
+            writer.addQuad({ high: 0, low: 1 });
+            writer.addInt(Const.op_fetch_response);
+            writer.addInt(100); writer.addInt(0);
+
+            const id = Object.assign(new SQLVarInt(), { type: Const.SQL_LONG, scale: 0, subType: 0, alias: 'ID' });
+            const txt = Object.assign(new SQLVarBlob(), { type: Const.SQL_BLOB, scale: 4, subType: Const.isc_blob_text, alias: 'TXT' });
+            const cnx = { options: { blobAsText: true }, _inlineBlobs: null };
+            const statement = {
+                output: [id, txt],
+                options: { asObject: true },
+                connection: Object.assign(cnx, {
+                    accept: { protocolVersion: Const.PROTOCOL_VERSION19 },
+                    db: { emit: function () {} },
+                }),
+            };
+            const reader = new XdrReader(writer.buffer.slice(0, writer.pos));
+            let result;
+            Connection.decodeResponse(reader, { statement }, cnx, false, function (err, res) {
+                assert.ifError(err);
+                result = res;
+            });
+            assert.ok(result && result.fetched);
+            assert.strictEqual(result.data.length, 2);
+            assert.strictEqual(result.arrBlob.length, 2);
+            assert.strictEqual(cnx._inlineBlobs.size, 0, 'staged data is released with its row');
+            return Promise.all(result.arrBlob.map((fn) => fn())).then((values) => {
+                assert.deepStrictEqual(values.map((v) => v.value), ['first', 'second']);
+            });
+        });
+
+        it('should join blob segments and reject a malformed segment buffer', function () {
+            const Connection = require('../lib/wire/connection');
+            const seg = Buffer.from([3, 0, 0x61, 0x62, 0x63, 2, 0, 0x64, 0x65]);
+            assert.strictEqual(Connection.joinBlobSegments(seg).toString(), 'abcde');
+            assert.strictEqual(Connection.joinBlobSegments(Buffer.alloc(0)).length, 0);
+            assert.strictEqual(Connection.joinBlobSegments(Buffer.from([9, 0, 0x61])), undefined);
         });
 
         it('should not report a RangeError thrown by the delivery callback as an incomplete packet', function () {
@@ -273,34 +341,22 @@ describe('Test Firebird 3.0, 4.0, 5.0, and 6.0 protocol support', function () {
             assert.ok(!calls[0]);
         });
 
-        it('should bypass network calls in fetch_blob_async_transaction on cache hit', async function () {
+        it('should bypass network calls in fetch_blob_async_transaction for inline data', async function () {
             const Connection = require('../lib/wire/connection');
-            const inlineBlobs = new Map();
-            inlineBlobs.set('10:20', Buffer.from('cached blob text', 'utf8'));
+            const statement = { connection: { options: {} } };
 
-            const statement = {
-                connection: {
-                    _inlineBlobs: inlineBlobs
-                }
-            };
-
-            const fn = Connection.fetch_blob_async_transaction(statement, { high: 10, low: 20 }, 'test_col', {});
+            const fn = Connection.fetch_blob_async_transaction(statement, { high: 10, low: 20 }, 'test_col', 0,
+                undefined, undefined, Buffer.from('cached blob text', 'utf8'));
             const result = await fn();
             assert.strictEqual(result.value, 'cached blob text');
         });
 
-        it('should bypass network calls in fetch_blob_async on cache hit', function () {
+        it('should bypass network calls in fetch_blob_async for inline data', function () {
             const Connection = require('../lib/wire/connection');
-            const inlineBlobs = new Map();
-            inlineBlobs.set('10:20', Buffer.from('cached blob data', 'utf8'));
+            const statement = { connection: { options: {} } };
 
-            const statement = {
-                connection: {
-                    _inlineBlobs: inlineBlobs
-                }
-            };
-
-            const fn = Connection.fetch_blob_async(statement, { high: 10, low: 20 }, 'test_col', {});
+            const fn = Connection.fetch_blob_async(statement, { high: 10, low: 20 }, 'test_col', 0,
+                Buffer.from('cached blob data', 'utf8'));
             return new Promise((resolve, reject) => {
                 fn(function (err, name, e, row) {
                     if (err) return reject(err);
