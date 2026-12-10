@@ -17,7 +17,7 @@ import Const from './wire/const';
 import { escape } from './utils';
 import { parseNamedPlaceholders } from './named-params';
 import { makeSqlTag, type SqlTag } from './sql-template';
-import { resolveKeyTransform } from './wire/xsqlvar';
+import { resolveKeyTransform, setCell } from './wire/xsqlvar';
 import Pool from './pool';
 import { normalizeOptions } from './uri';
 import {
@@ -484,7 +484,7 @@ function shapeRows(result: any, asObject: boolean, options: any, queryOptions?: 
             } else {
                 v = null;
             }
-            if (asObject) row[keys[i]] = v;
+            if (asObject) setCell(row, keys[i], v);
             else row[i] = v;
         }
         out.push(row);

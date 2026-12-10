@@ -286,6 +286,31 @@ for (const backend of BACKENDS) {
             });
         });
 
+        test('a parameter that cannot be converted rejects the query and keeps the connection', async () => {
+            // its conversion throws (as Temporal values' valueOf() does)
+            const bad = { valueOf() { throw new TypeError('cannot convert this value'); } };
+            await assert.rejects(
+                db.queryAsync('SELECT ID FROM ITEMS WHERE BORN = ?', [bad]),
+                (err) => err instanceof Error,
+            );
+            const [r] = await db.queryAsync('SELECT 1 AS N FROM RDB$DATABASE');
+            assert.strictEqual(Number(r.N), 1);
+        });
+
+        test('a column named __proto__ is an own property, not the row prototype', async () => {
+            const db2 = await reattach({ jsonAsObject: true });
+            try {
+                const [r] = await db2.queryAsync(
+                    `SELECT '{"isAdmin": true}' AS "__proto__", 7 AS ID FROM RDB$DATABASE`);
+                assert.strictEqual(Object.getPrototypeOf(r), Object.prototype);
+                assert.ok(Object.prototype.hasOwnProperty.call(r, '__proto__'));
+                assert.strictEqual(r.isAdmin, undefined);
+                assert.deepStrictEqual(Object.keys(r), ['__proto__', 'ID']);
+            } finally {
+                await db2.detachAsync();
+            }
+        });
+
         testUnlessGap('gdscode')('errors carry gdscode', async () => {
             await assert.rejects(db.queryAsync('INSERT INTO ITEMS (ID) VALUES (1)'), (err) => {
                 assert.strictEqual(err.gdscode, GDSCode.UNIQUE_KEY_VIOLATION);

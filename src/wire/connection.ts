@@ -2150,7 +2150,7 @@ class Connection {
             op = Const.op_execute2;
         }
     
-        function PrepareParams(params: unknown[], input: Xsql.SQLVarBase[], callback: (prms: Xsql.SQLParamValue[]) => void) {
+        function PrepareParams(params: unknown[], input: Xsql.SQLVarBase[], callback: (prms: Xsql.SQLParamValue[]) => void, onError: (err: Error) => void) {
 
             var value: unknown, meta: Xsql.SQLVarBase;
             var ret: Xsql.SQLParamValue[] = new Array(params.length);
@@ -2233,12 +2233,10 @@ class Connection {
                 });
             }
     
-            function step(i: number) {
-                if (i === params.length) {
-                    callback(ret);
-                    return;
-                }
-
+            // Convert parameter i into ret[i]. Returns true for a BLOB, which is
+            // uploaded asynchronously instead. May throw on a value it cannot
+            // convert (e.g. one whose valueOf() throws).
+            function convert(i: number): boolean {
                 value = params[i];
                 meta = input[i];
 
@@ -2293,12 +2291,11 @@ class Connection {
                         default:
                             ret[i] = new Xsql.SQLParamString(null);
                     }
-                    step(i + 1);
+                    return false;
                 } else {
                     switch (meta.type) {
                         case Const.SQL_BLOB:
-                            putBlobData(i, value, function() { step(i + 1); });
-                            break;
+                            return true;
 
                         case Const.SQL_DEC16:
                         case Const.SQL_DEC34: {
@@ -2316,8 +2313,7 @@ class Connection {
                                 // its session DECFLOAT ROUND / TRAPS settings when parsing.
                                 ret[i] = textParam(self.options, String(value));
                             }
-                            step(i + 1);
-                            break;
+                            return false;
                         }
 
                         case Const.SQL_TIMESTAMP:
@@ -2328,8 +2324,7 @@ class Connection {
                             else
                                 ret[i] = new Xsql.SQLParamDate(new Date(value as number));
 
-                            step(i + 1);
-                            break;
+                            return false;
 
                         case Const.SQL_TIME_TZ:
                         case Const.SQL_TIME_TZ_EX:
@@ -2340,8 +2335,7 @@ class Connection {
                             else
                                 ret[i] = textParam(self.options, String(value));
 
-                            step(i + 1);
-                            break;
+                            return false;
 
                         case Const.SQL_TIMESTAMP_TZ:
                         case Const.SQL_TIMESTAMP_TZ_EX:
@@ -2352,8 +2346,7 @@ class Connection {
                             else
                                 ret[i] = textParam(self.options, String(value));
 
-                            step(i + 1);
-                            break;
+                            return false;
 
                         default:
                             if (Buffer.isBuffer(value)) {
@@ -2396,9 +2389,31 @@ class Connection {
                                         break;
                                 }
                             }
-                            step(i + 1);
+                            return false;
                     }
                 }
+            }
+
+            function step(i: number) {
+                if (i === params.length) {
+                    callback(ret);
+                    return;
+                }
+
+                // A value the driver cannot convert fails this query, instead of
+                // throwing out of the socket handler and crashing the process.
+                var isBlob: boolean;
+                try {
+                    isBlob = convert(i);
+                } catch (err) {
+                    onError(err instanceof Error ? err : new Error(String(err)));
+                    return;
+                }
+
+                if (isBlob)
+                    putBlobData(i, value, function() { step(i + 1); });
+                else
+                    step(i + 1);
             }
 
             step(0);
@@ -2455,6 +2470,9 @@ class Connection {
     
             PrepareParams(paramArray, input, function(prms: Xsql.SQLParamValue[]) {
                 self.sendExecute(op, statement, transaction, callback, prms);
+            }, function(err: Error) {
+                self._pending.pop();
+                callback!(err);
             });
     
             return;
@@ -2677,9 +2695,9 @@ class Connection {
             fns[index](transaction).then((blob: ResolvedTextBlobInfo) => {
                 // nestTables === true rows: the value lives in the
                 // per-table sub-object, not on the row itself
-                Xsql.nestCell(ret!.data[blob.row] as Record<string, unknown>, blob.table)[blob.column] = applyTypeCast(
+                Xsql.setCell(Xsql.nestCell(ret!.data[blob.row] as Record<string, unknown>, blob.table), blob.column, applyTypeCast(
                     self.options, blob.meta || {},
-                    parseValueIfJson(blob.value, self.options));
+                    parseValueIfJson(blob.value, self.options)));
                 read(index + 1);
             }, callback);
         };
@@ -3328,8 +3346,8 @@ function decodeResponse(
                                 if (!lowerV13 && nullBitSet!.get(column)) {
                                     // ftables is only set when nestTables === true, so
                                     // the default path writes straight into the row
-                                    (ftables ? Xsql.nestCell(frow, ftables[column]) : frow)[key] =
-                                        applyTypeCast(cnx.options, item, null);
+                                    Xsql.setCell(ftables ? Xsql.nestCell(frow, ftables[column]) : frow, key,
+                                        applyTypeCast(cnx.options, item, null));
                                     continue;
                                 }
 
@@ -3360,9 +3378,9 @@ function decodeResponse(
                                     }
                                 }
 
-                                (ftables ? Xsql.nestCell(frow, ftables[column]) : frow)[key] = pendingTextBlob
+                                Xsql.setCell(ftables ? Xsql.nestCell(frow, ftables[column]) : frow, key, pendingTextBlob
                                     ? value
-                                    : applyTypeCast(cnx.options, item, parseValueIfJson(value, cnx.options));
+                                    : applyTypeCast(cnx.options, item, parseValueIfJson(value, cnx.options)));
                             }
                         } catch (e) {
                             // incomplete packet read

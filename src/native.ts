@@ -7,7 +7,7 @@ import Const from './wire/const';
 import { escape } from './utils';
 import { parseNamedPlaceholders } from './named-params';
 import { makeSqlTag, type SqlTag } from './sql-template';
-import { resolveKeyTransform } from './wire/xsqlvar';
+import { resolveKeyTransform, setCell } from './wire/xsqlvar';
 import Pool from './pool';
 import { normalizeOptions } from './uri';
 import {
@@ -215,6 +215,20 @@ function mapTransactionOptions(options?: TransactionOptions | Isolation): any {
     return result;
 }
 
+/**
+ * An object row from an array row and the statement's column labels. Built
+ * here with setCell rather than taken from the driver's fetchAsObject(),
+ * whose plain assignment drops a column labelled __proto__ (or, for an
+ * object value, makes it the row's prototype).
+ */
+function objectRow(values: any[], labels: string[]): Record<string, any> {
+    const row: Record<string, any> = {};
+    for (let i = 0; i < labels.length; i++) {
+        setCell(row, labels[i], values[i]);
+    }
+    return row;
+}
+
 function transformObjectRow(
     rawRow: Record<string, any>,
     lowercaseKeys: boolean,
@@ -233,7 +247,7 @@ function transformObjectRow(
                 // fall back to untransformed key
             }
         }
-        out[key] = rawRow[rawKey];
+        setCell(out, key, rawRow[rawKey]);
     }
     return out;
 }
@@ -408,12 +422,13 @@ export class NativeTransaction {
                 try {
                     const allRows: any[] = [];
                     if (asObject) {
+                        const rowLabels: string[] = (await stmt.columnLabels) || [];
                         while (true) {
-                            const chunk = await rs.fetchAsObject(fetchOpts);
+                            const chunk = await rs.fetch(fetchOpts);
                             if (!chunk || chunk.length === 0) break;
                             for (let i = 0; i < chunk.length; i++) {
-                                const resolved = await this._resolveRowBlobs(stmt, chunk[i], true);
-                                allRows.push(transformObjectRow(resolved, lowercaseKeys, transformFn));
+                                const resolved = await this._resolveRowBlobs(stmt, chunk[i], false);
+                                allRows.push(transformObjectRow(objectRow(resolved, rowLabels), lowercaseKeys, transformFn));
                             }
                         }
                     } else {
@@ -451,9 +466,9 @@ export class NativeTransaction {
                 const labels: string[] = (await stmt.columnLabels) || [];
                 if (labels.length > 0) {
                     if (asObject) {
-                        const obj = await stmt.executeSingletonAsObject(this.nativeTx, values);
-                        const resolved = await this._resolveRowBlobs(stmt, obj || {}, true);
-                        const transformed = transformObjectRow(resolved, lowercaseKeys, transformFn);
+                        const arr = await stmt.executeSingleton(this.nativeTx, values);
+                        const resolved = await this._resolveRowBlobs(stmt, arr || [], false);
+                        const transformed = transformObjectRow(objectRow(resolved, labels), lowercaseKeys, transformFn);
                         resultValue = options && options.withMeta
                             ? { rows: [transformed], fields: labels.map((alias) => ({ alias, field: alias })), affectedRows: 1, warnings: [] }
                             : transformed;
@@ -594,15 +609,16 @@ export class NativeTransaction {
                 const lowercaseKeys = Boolean(this.db.options && this.db.options.lowercase_keys);
                 const transformFn = resolveKeyTransform(queryOpts, this.db.options);
                 const rs = await stmt.executeQuery(this.nativeTx, values);
+                const rowLabels: string[] = asObject ? ((await stmt.columnLabels) || []) : [];
                 try {
                     let idx = 0;
                     while (true) {
-                        const batch = asObject ? await rs.fetchAsObject() : await rs.fetch();
+                        const batch = await rs.fetch();
                         if (!batch || batch.length === 0) break;
                         for (let i = 0; i < batch.length; i++) {
-                            const resolved = await this._resolveRowBlobs(stmt, batch[i], asObject);
+                            const resolved = await this._resolveRowBlobs(stmt, batch[i], false);
                             const row = asObject
-                                ? transformObjectRow(resolved, lowercaseKeys, transformFn)
+                                ? transformObjectRow(objectRow(resolved, rowLabels), lowercaseKeys, transformFn)
                                 : resolved;
                             if (on.length >= 4) {
                                 await new Promise<void>((resolve, reject) => {

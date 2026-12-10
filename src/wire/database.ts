@@ -3,7 +3,7 @@ import { doError, fromCallback, type Callback, type SimpleCallback } from '../ca
 import { batchResultToError, escape, resolveEventHost } from '../utils';
 import Const from './const';
 import { makeSqlTag, type SqlTag } from '../sql-template';
-import { computeColumnKeys, nestCell, resolveKeyTransform, resolveNestTables } from './xsqlvar';
+import { computeColumnKeys, nestCell, resolveKeyTransform, resolveNestTables, setCell } from './xsqlvar';
 import EventConnection from './eventConnection';
 import FbEventManager from './fbEventManager';
 import makeQueryStream from './query-stream';
@@ -137,7 +137,7 @@ function fetchBlobSyncRow(row: any, meta: any[], nestTables: boolean | string | 
             if (err && !blobErr) {
                 blobErr = err;
             }
-            cell.target[cell.key] = data;
+            setCell(cell.target, cell.key, data);
             pending--;
             if (pending === 0) {
                 callback(blobErr, row);
