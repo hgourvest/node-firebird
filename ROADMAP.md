@@ -73,11 +73,7 @@ All items are done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#8-round-4-firebird-6-f
 
 ### E. Parity with pg 8.23, mysql2 3.26 and Postgres.js 4.3
 
-E1 (fewer round trips per query) is done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#e-parity-with-pg-823-mysql2-326-and-postgresjs-43-completed-items).
-
-2. **Skip the auth-plugin round trip** (`mysql2` 3.19)
-   - **Problem:** node-firebird leads with Srp512. A server configured for Srp256 answers with a plugin switch, which costs an extra round trip on every new connection (seen in the debug trace).
-   - **Deliverable:** remember the plugin each server accepted, per host, and lead with it next time.
+E1 (fewer round trips per query) and E2 (skip the auth-plugin round trip) are done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#e-parity-with-pg-823-mysql2-326-and-postgresjs-43-completed-items).
 
 3. **Authentication hardening** (`mysql2` 3.22 disables `mysql_clear_password` by default; Postgres.js 4.2 `require_auth`)
    - **Problem:** `Legacy_Auth` (DES-based) is in the default plugin list.
