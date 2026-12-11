@@ -333,7 +333,7 @@ function parseOpConnect(buf) {
         const blrData = r.readArray();
         if (!blrData) return { pluginName: '', specificData: '', login: '' };
 
-        const result = { pluginName: '', specificData: '', login: '' };
+        const result = { pluginName: '', pluginList: '', specificData: '', login: '' };
         const specificParts = {};
         let pos = 0;
 
@@ -362,6 +362,7 @@ function parseOpConnect(buf) {
                     if (pos >= blrData.length) break;
                     const len = blrData[pos++];
                     if (pos + len > blrData.length) break;
+                    result.pluginList = blrData.slice(pos, pos + len).toString('utf8');
                     pos += len;
                     break;
                 }
@@ -1966,6 +1967,182 @@ describe('Unix domain sockets (Firebird 6 RemoteServiceUnixSocket) – mock serv
             } finally {
                 await new Promise((resolve, reject) => db.detach(e => (e ? reject(e) : resolve())));
             }
+        } finally {
+            await stopMockServer(server);
+        }
+    });
+});
+
+// ---------------------------------------------------------------------------
+// authPlugins allowlist (roadmap E3)
+// ---------------------------------------------------------------------------
+describe('authPlugins allowlist (E3) – offline', function () {
+    const Connection = require('../lib/wire/connection');
+
+    function attachTo(port, extra) {
+        return new Promise((resolve, reject) => {
+            Firebird.attach(Object.assign({
+                host: '127.0.0.1',
+                port,
+                database: '/mock/test.fdb',
+                user: SRP_TEST_USER,
+                password: SRP_TEST_PASSWORD,
+                wireCrypt: Const.WIRE_CRYPT_DISABLE,
+            }, extra), (err, d) => (err ? reject(err) : resolve(d)));
+        });
+    }
+
+    function detach(db) {
+        return new Promise((resolve, reject) => db.detach(e => (e ? reject(e) : resolve())));
+    }
+
+    /** A server that answers op_connect with `reply`, recording every opcode it receives. */
+    async function serverAnswering(reply) {
+        const ops = [];
+        const connects = [];
+        const { server, port } = await startMockServer(socket => {
+            makeFullDispatcher(socket, (s, opcode, buf) => {
+                ops.push(opcode);
+                if (opcode === Const.op_connect) {
+                    connects.push(parseOpConnect(buf));
+                    s.write(reply);
+                } else if (opcode === Const.op_attach || opcode === Const.op_service_attach) {
+                    s.write(buildOpResponse(42));
+                } else if (opcode === Const.op_detach || opcode === Const.op_service_detach) {
+                    s.write(buildOpResponse(0));
+                    s.end();
+                }
+                return buf.length;
+            });
+        });
+        return { server, port, ops, connects };
+    }
+
+    beforeEach(function () {
+        Connection.clearAuthPluginCache();
+    });
+
+    it('offers only the allowed plugins, in order', async function () {
+        const m = await serverAnswering(buildOpAcceptData('Srp256'));
+        try {
+            const db = await attachTo(m.port, { authPlugins: 'srp256, Srp' });
+            await detach(db);
+            assert.strictEqual(m.connects[0].pluginName, 'Srp256');
+            assert.strictEqual(m.connects[0].pluginList, 'Srp256,Srp');
+        } finally {
+            await stopMockServer(m.server);
+        }
+    });
+
+    it('refuses a server that asks for a plugin outside the list, before sending credentials', async function () {
+        const m = await serverAnswering(buildOpCondAcceptEmpty(Const.PROTOCOL_VERSION16, 'Legacy_Auth'));
+        try {
+            await assert.rejects(attachTo(m.port, { authPlugins: ['Srp256', 'Srp'] }),
+                /Server requires auth plugin Legacy_Auth, which authPlugins does not allow/);
+            assert.ok(!m.ops.includes(Const.op_cont_auth), 'no Legacy_Auth hash may be sent');
+            assert.ok(!m.ops.includes(Const.op_attach));
+        } finally {
+            await stopMockServer(m.server);
+        }
+    });
+
+    it('refuses a pre-Firebird 3 server (legacy login) unless Legacy_Auth is allowed', async function () {
+        const m = await serverAnswering(buildOpAccept(Const.PROTOCOL_VERSION12));
+        try {
+            await assert.rejects(attachTo(m.port, { authPlugins: ['Srp256'] }),
+                /Server requires auth plugin Legacy_Auth/);
+            assert.ok(!m.ops.includes(Const.op_attach), 'the password goes in op_attach: never sent');
+        } finally {
+            await stopMockServer(m.server);
+        }
+    });
+
+    it('refuses a Legacy_Auth step chained after SRP', async function () {
+        const serverKeys = srp.serverSeed(SRP_TEST_USER, SRP_TEST_PASSWORD, SRP_TEST_SALT, undefined, 'sha256');
+        const contAuths = [];
+        const { server, port } = await startMockServer(socket => {
+            makeFullDispatcher(socket, (s, opcode, buf) => {
+                if (opcode === Const.op_connect) {
+                    s.write(buildOpCondAcceptEmpty(Const.PROTOCOL_VERSION16, 'Srp256'));
+                } else if (opcode === Const.op_cont_auth) {
+                    contAuths.push(parseOpContAuth(buf).pluginName);
+                    s.write(contAuths.length === 1
+                        ? buildOpContAuthSrpChallenge(SRP_TEST_SALT, serverKeys.public, 'Srp256')
+                        : buildOpContAuthServer(null, 'Legacy_Auth'));
+                }
+                return buf.length;
+            });
+        });
+        try {
+            await assert.rejects(attachTo(port, { authPlugins: ['Srp256'] }),
+                /Server requires auth plugin Legacy_Auth/);
+            assert.ok(!contAuths.includes('Legacy_Auth'), 'no Legacy_Auth hash may be sent');
+        } finally {
+            await stopMockServer(server);
+        }
+    });
+
+    it('rejects an unknown or empty list and a pluginName outside it', async function () {
+        const m = await serverAnswering(buildOpAcceptData('Srp256'));
+        try {
+            await assert.rejects(attachTo(m.port, { authPlugins: ['Srp256', 'Kerberos'] }), /Unknown auth plugin 'Kerberos'/);
+            await assert.rejects(attachTo(m.port, { authPlugins: [] }), /at least one auth plugin/);
+            await assert.rejects(attachTo(m.port, { authPlugins: ['Srp256'], pluginName: 'Srp' }), /pluginName 'Srp' is not in authPlugins/);
+            assert.deepStrictEqual(m.connects, [], 'nothing is sent');
+        } finally {
+            await stopMockServer(m.server);
+        }
+    });
+
+    it('warns once when a default login falls back to Legacy_Auth', async function () {
+        const warnings = [];
+        const onWarning = w => { if (w.code === 'FIREBIRD_LEGACY_AUTH') warnings.push(w); };
+        process.on('warning', onWarning);
+        Connection.resetLegacyAuthWarning();
+        const m = await serverAnswering(buildOpAcceptData('Legacy_Auth'));
+        try {
+            await detach(await attachTo(m.port, {}));
+            await detach(await attachTo(m.port, {}));
+            await detach(await attachTo(m.port, { authPlugins: ['Srp256', 'Legacy_Auth'] }));
+            await new Promise(resolve => setImmediate(resolve));
+            assert.strictEqual(warnings.length, 1);
+            assert.strictEqual(warnings[0].name, 'DeprecationWarning');
+            assert.match(warnings[0].message, /authPlugins/);
+        } finally {
+            process.off('warning', onWarning);
+            await stopMockServer(m.server);
+        }
+    });
+
+    it('sends no password in op_service_attach on protocol 13+', async function () {
+        const spbs = [];
+        const { server, port } = await startMockServer(socket => {
+            makeFullDispatcher(socket, (s, opcode, buf) => {
+                if (opcode === Const.op_connect) {
+                    s.write(buildOpAcceptData('Srp256'));
+                } else if (opcode === Const.op_service_attach) {
+                    const r = new XdrReader(buf);
+                    r.readInt(); r.readInt(); r.readString('utf8');
+                    spbs.push(r.readArray());
+                    s.write(buildOpResponse(42));
+                } else if (opcode === Const.op_service_detach) {
+                    s.write(buildOpResponse(0));
+                    s.end();
+                }
+                return buf.length;
+            });
+        });
+        try {
+            const svc = await attachTo(port, { manager: true });
+            await new Promise(resolve => svc.detach(() => resolve()));
+            assert.strictEqual(spbs.length, 1);
+            const spb = spbs[0];
+            const tags = [];
+            for (let pos = 2; pos < spb.length; pos += 2 + spb[pos + 1]) tags.push(spb[pos]);
+            assert.ok(tags.includes(Const.isc_dpb_user_name));
+            assert.ok(!tags.includes(Const.isc_dpb_password) && !tags.includes(Const.isc_dpb_password_enc),
+                'tags sent: ' + tags.join(','));
+            assert.ok(!spb.includes(Buffer.from(SRP_TEST_PASSWORD)));
         } finally {
             await stopMockServer(server);
         }

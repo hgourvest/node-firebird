@@ -207,6 +207,7 @@ options.encoding = 'UTF8'; // default encoding for connection is UTF-8
 options.wireCompression = false; // set to true to enable firebird compression on the wire (works only on FB >= 3 and compression is enabled on server (WireCompression = true in firebird.conf))
 options.wireCrypt = Firebird.WIRE_CRYPT_ENABLE; // default; set to Firebird.WIRE_CRYPT_DISABLE to disable wire encryption (FB >= 3)
 options.pluginName = undefined; // optional, auto-negotiated (later connections to the same server and user lead with the SRP plugin it accepted, saving a round trip); can be set to Firebird.AUTH_PLUGIN_SRP256, Firebird.AUTH_PLUGIN_SRP, or Firebird.AUTH_PLUGIN_LEGACY
+options.authPlugins = undefined; // optional; auth plugins the client accepts, e.g. ['Srp256', 'Srp'] or 'Srp256,Srp' (wire backend). A server asking for any other plugin is refused before the password is used. Default: all SRP variants plus Legacy_Auth; Legacy_Auth (DES-based, also used by Firebird 2.5) becomes opt-in in 3.0, and a login that falls back to it emits a one-time FIREBIRD_LEGACY_AUTH deprecation warning
 options.dbCryptConfig = undefined; // optional; database encryption key for encrypted databases. Use 'base64:<value>' for base64-encoded keys or plain text
 options.connectTimeout = 10000; // optional; timeout in ms for a single pool.get() attach operation (default: no timeout)
 options.socketTimeout = 0; // optional; client-side pending-request watchdog in ms (0 = disabled; rejects stalled requests with ETIMEDOUT and destroys the dead socket)

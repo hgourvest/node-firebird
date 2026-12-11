@@ -73,11 +73,7 @@ All items are done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#8-round-4-firebird-6-f
 
 ### E. Parity with pg 8.23, mysql2 3.26 and Postgres.js 4.3
 
-E1 (fewer round trips per query) and E2 (skip the auth-plugin round trip) are done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#e-parity-with-pg-823-mysql2-326-and-postgresjs-43-completed-items).
-
-3. **Authentication hardening** (`mysql2` 3.22 disables `mysql_clear_password` by default; Postgres.js 4.2 `require_auth`)
-   - **Problem:** `Legacy_Auth` (DES-based) is in the default plugin list.
-   - **Deliverables:** make it opt-in, and add an option that limits the plugins the client will accept.
+E1 (fewer round trips per query), E2 (skip the auth-plugin round trip) and E3 (authentication hardening) are done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#e-parity-with-pg-823-mysql2-326-and-postgresjs-43-completed-items).
 
 4. **Session reset when a connection returns to the pool** (`mysql2` 3.22 `COM_RESET_CONNECTION`)
    - **Deliverable:** opt-in `ALTER SESSION RESET` (Firebird 4+, `fb_feature_session_reset`) on release. It clears context variables, `ON COMMIT PRESERVE` GTT rows and session settings left behind by the previous borrower.

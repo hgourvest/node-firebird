@@ -618,7 +618,18 @@ export interface Options {
      * `unix://<socket path>:<database>` connection strings.
      */
     socketPath?: string;
+    /** Auth plugin to lead with (wire backend). Must be in `authPlugins` when both are set. */
     pluginName?: string;
+    /**
+     * Auth plugins the client accepts, as an array or a comma-separated
+     * string, e.g. `['Srp256', 'Srp']` (wire backend; the native backend
+     * follows fbclient's `AuthClient` setting). A server that asks for any
+     * other plugin is refused before the password is used. Defaults to
+     * `['Srp512', 'Srp384', 'Srp256', 'Srp', 'Legacy_Auth']`; Legacy_Auth
+     * (DES-based, also what Firebird 2.5 and older use) is planned to become
+     * opt-in in 3.0.
+     */
+    authPlugins?: string | string[];
     parallelWorkers?: number;
     maxInlineBlobSize?: number;
     maxNegotiatedProtocols?: number;
