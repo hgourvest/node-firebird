@@ -2831,7 +2831,7 @@ Releases are automated by [`.github/workflows/release.yml`](.github/workflows/re
 
 A prerelease version such as `2.26.0-beta.1` is published under the npm dist-tag `next` and marked as a prerelease. If a run fails partway, re-run it or start it from the Actions tab: it does only the steps still missing.
 
-The workflow publishes through npm trusted publishing: on npmjs.com, `node-firebird` needs this repository and `release.yml` as a trusted publisher. An `NPM_TOKEN` repository secret works too.
+The workflow publishes through npm trusted publishing, without a token: on npmjs.com, `node-firebird` needs this repository and `release.yml` as a trusted publisher.
 
 ## Contributors
 

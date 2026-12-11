@@ -11,9 +11,9 @@ name: Release
 # A version with a prerelease part (2.26.0-beta.1) goes to the npm dist-tag
 # `next` and is marked as a prerelease.
 #
-# npm authentication: trusted publishing (OIDC). On npmjs.com, add this
-# repository and workflow file (release.yml) as a trusted publisher of
-# node-firebird. An NPM_TOKEN secret, if set, is used instead.
+# npm authentication: trusted publishing (OIDC), no token. On npmjs.com,
+# node-firebird must list this repository and workflow file (release.yml)
+# as a trusted publisher.
 
 on:
   workflow_run:
@@ -90,8 +90,8 @@ jobs:
     - uses: actions/setup-node@v6
       if: steps.state.outputs.skip != 'true' && steps.state.outputs.published != 'true'
       with:
+        # no registry-url: it would write a placeholder token to .npmrc
         node-version: 24
-        registry-url: https://registry.npmjs.org
         cache: npm
 
     # trusted publishing needs npm 11.5.1 or later
@@ -106,7 +106,6 @@ jobs:
     - name: Publish to npm
       if: steps.state.outputs.skip != 'true' && steps.state.outputs.published != 'true'
       env:
-        NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         DIST_TAG: ${{ steps.state.outputs.prerelease == 'true' && 'next' || 'latest' }}
       run: npm publish --provenance --access public --tag "$DIST_TAG"
 
