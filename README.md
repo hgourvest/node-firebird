@@ -386,6 +386,7 @@ const pool = Firebird.pool(10, {
     pingIntervalMillis: 15000,  // verify connections idle >= 15s with op_ping on checkout
     pingTimeoutMillis: 2000,    // bound the checkout ping round-trip to 2s
     resetOnRelease: true,       // ALTER SESSION RESET on release (Firebird 4+)
+    leases: true,               // each get() returns a lease that stops working after detach()
 });
 
 pool.on('connect', (db) => console.log('new server connection'));
@@ -427,6 +428,15 @@ console.log({
   after the server has answered. A connection released with a transaction
   still open cannot be reset: it is closed (`error` + `remove` events) and
   replaced on demand. `db.resetSessionAsync()` runs the same reset by hand.
+- `leases` makes every `get()` return a new lease instead of the pooled
+  `Database` object. Until its `detach()` the lease behaves like the
+  Database: it is a `Proxy` over it, so `instanceof` and every method work.
+  After release, its methods fail with a `FIREBIRD_CONNECTION_RELEASED`
+  error: promises reject, callbacks receive the error, and other calls
+  throw. A second `detach()` does nothing. Code that keeps a reference
+  after release therefore can neither run statements in the next
+  borrower's session nor release the next borrower's connection.
+  Transactions and statements obtained through the lease are not wrapped.
 - `error` is a background-error channel (idle eviction failures and the
   like); unlike a plain `EventEmitter`, it is only emitted when a listener
   is attached, so existing applications keep working unchanged.

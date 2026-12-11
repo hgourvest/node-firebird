@@ -8,6 +8,7 @@ import Events from 'events';
 import { fromCallback, withPooledConnection } from './callback';
 import { hasPoolCheckoutSubscribers, nowMs, publishPoolCheckout } from './diagnostics';
 import type { Callback } from './callback';
+import { createLease } from './pool-lease';
 
 type AttachFn = (options: any, callback: Callback) => void;
 
@@ -35,6 +36,8 @@ type AttachFn = (options: any, callback: Callback) => void;
  * over-lifetime idle connections; a replacement is created on demand.
  * options.resetOnRelease runs ALTER SESSION RESET (Firebird 4+) on every
  * connection returned to the pool before the next caller can borrow it.
+ * options.leases hands out a lease per checkout (see pool-lease.ts) that
+ * stops working once released, instead of the shared Database object.
  */
 class Pool extends Events.EventEmitter {
     attach: AttachFn;
@@ -48,6 +51,7 @@ class Pool extends Events.EventEmitter {
     maxUses: number;
     maxLifetimeMillis: number;
     resetOnRelease: boolean;
+    leases: boolean;
     pingIntervalMillis: number;
     pingTimeoutMillis: number;
     pending: Callback[];
@@ -68,6 +72,7 @@ class Pool extends Events.EventEmitter {
         this.maxUses = (options && options.maxUses > 0) ? options.maxUses : 0;
         this.maxLifetimeMillis = (options && options.maxLifetimeMillis > 0) ? options.maxLifetimeMillis : 0;
         this.resetOnRelease = Boolean(options && options.resetOnRelease);
+        this.leases = Boolean(options && options.leases);
         this.pingIntervalMillis = (options && options.pingIntervalMillis > 0) ? options.pingIntervalMillis : 0;
         this.pingTimeoutMillis = (options && options.pingTimeoutMillis > 0)
             ? options.pingTimeoutMillis
@@ -112,6 +117,11 @@ class Pool extends Events.EventEmitter {
         } catch (e) {
             self._emitError(e, db);
         }
+    }
+
+    /** What get() gives the caller: the Database, or a lease over it. */
+    _handOut(db: any): any {
+        return this.leases ? createLease(db) : db;
     }
 
     /** Return a released connection to the idle list. */
@@ -289,7 +299,7 @@ class Pool extends Events.EventEmitter {
                     }
                     db.__poolUseCount = (db.__poolUseCount || 0) + 1;
                     self.emit('acquire', db);
-                    cb(null, db);
+                    cb(null, self._handOut(db));
                 });
                 if (self.pending.length > 0 && (self.dbinuse + self._creating) < self.max) {
                     setImmediate(function () { self.check(); });
@@ -300,7 +310,7 @@ class Pool extends Events.EventEmitter {
             self.dbinuse++;
             db.__poolUseCount = (db.__poolUseCount || 0) + 1;
             self.emit('acquire', db);
-            cb(null, db);
+            cb(null, self._handOut(db));
         } else {
             // No idle connection — create a new one via attach().
             self._creating++;
@@ -401,7 +411,7 @@ class Pool extends Events.EventEmitter {
                 }
 
                 (cb as any)._diagCreated = true;
-                cb(err, db);
+                cb(err, err ? db : self._handOut(db));
             });
         }
         setImmediate(function() {

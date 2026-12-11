@@ -39,6 +39,7 @@ module.exports = defineConfig({
             'test/transaction-options.js',
             'test/pool-recycling.js',
             'test/pool-session-reset.js',
+            'test/pool-leases.js',
             'test/pool-cluster.js',
             'test/transform-keys.js',
             'test/type-cast.js',
