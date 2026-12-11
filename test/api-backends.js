@@ -391,6 +391,24 @@ for (const backend of BACKENDS) {
             }
         });
 
+        test('pool leases stop working once released', async () => {
+            const pool = Firebird.pool(1, { ...options, leases: true });
+            try {
+                const first = await pool.getAsync();
+                await first.queryAsync('SELECT 1 AS N FROM RDB$DATABASE');
+                await first.detachAsync();
+                const second = await pool.getAsync();
+                await assert.rejects(first.queryAsync('SELECT 1 AS N FROM RDB$DATABASE'),
+                    (err) => err.code === 'FIREBIRD_CONNECTION_RELEASED');
+                await first.detachAsync(); // no-op: must not release second
+                assert.strictEqual(pool.activeCount, 1);
+                await second.queryAsync('SELECT 1 AS N FROM RDB$DATABASE');
+                await second.detachAsync();
+            } finally {
+                await new Promise(resolve => pool.destroy(resolve));
+            }
+        });
+
         test('pool hands out working connections', async () => {
             const pool = Firebird.pool(2, options);
             try {

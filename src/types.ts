@@ -720,6 +720,17 @@ export interface Options {
      */
     resetOnRelease?: boolean;
     /**
+     * Pool only: hand out a lease per checkout instead of the pooled
+     * `Database` object itself (Postgres.js 4: "a released connection stays
+     * released"). The lease behaves like the Database until its `detach()`;
+     * after that every method fails with a `FIREBIRD_CONNECTION_RELEASED`
+     * error and a second `detach()` does nothing. A reference kept after
+     * release therefore cannot run statements in the next borrower's
+     * session, nor release the next borrower's checkout. Transactions and
+     * statements obtained through the lease are not wrapped. Default false.
+     */
+    leases?: boolean;
+    /**
      * **Firebird 6.0+ only (Protocol 20+)**
      *
      * Sets the session's current schema at connection time. `CURRENT_SCHEMA`

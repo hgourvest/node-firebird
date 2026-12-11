@@ -73,11 +73,7 @@ All items are done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#8-round-4-firebird-6-f
 
 ### E. Parity with pg 8.23, mysql2 3.26 and Postgres.js 4.3
 
-E1 (fewer round trips per query), E2 (skip the auth-plugin round trip), E3 (authentication hardening) and E4 (session reset on release) are done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#e-parity-with-pg-823-mysql2-326-and-postgresjs-43-completed-items).
-
-5. **Per-checkout pool leases** (Postgres.js 4.0 "a released connection stays released")
-   - **Confirmed:** the pool hands the same `Database` object to the next borrower. A reference kept after `detach()` can still run queries inside the next borrower's session.
-   - **Deliverable:** a lease object per checkout that rejects use after release, as an opt-in first.
+E1 (fewer round trips per query), E2 (skip the auth-plugin round trip), E3 (authentication hardening), E4 (session reset on release) and E5 (per-checkout pool leases) are done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#e-parity-with-pg-823-mysql2-326-and-postgresjs-43-completed-items).
 
 6. **Temporal support** (Postgres.js 4.2, `mysql2` 3.23)
    - **Context:** Node 26 ships `Temporal` as a global.
