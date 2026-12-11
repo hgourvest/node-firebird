@@ -2786,6 +2786,20 @@ Contributions are welcome — code, documentation, and bug reports alike.
 - **Want to write code?** See [Developing the driver](#developing-the-driver) for the build and test setup, and the [ROADMAP](ROADMAP.md) for ideas on what to pick up. Pull requests against `master` should come with tests and pass `npm test`, `npm run typecheck` and `npm run lint`.
 - **Improving the documentation** is just as valuable — clearer examples and FAQ entries help everyone.
 
+### Releasing
+
+Releases are automated by [`.github/workflows/release.yml`](.github/workflows/release.yml). To release:
+
+1. Merge a PR that bumps `version` in `package.json` and `package-lock.json` (`npm version 2.26.0 --no-git-tag-version`).
+2. When CI passes on that commit in `master`, the workflow:
+   - publishes the package to npm with provenance;
+   - pushes the tag `v2.26.0`;
+   - creates the GitHub release with generated notes, which you can edit afterwards.
+
+A prerelease version such as `2.26.0-beta.1` is published under the npm dist-tag `next` and marked as a prerelease. If a run fails partway, re-run it or start it from the Actions tab: it does only the steps still missing.
+
+The workflow publishes through npm trusted publishing: on npmjs.com, `node-firebird` needs this repository and `release.yml` as a trusted publisher. An `NPM_TOKEN` repository secret works too.
+
 ## Contributors
 
 `node-firebird` was created by **Henri Gourvest** and is maintained by **Popa Marius Adrian**, with major early contributions from **Peter Širka** (pooling, sequential selects, driver events).

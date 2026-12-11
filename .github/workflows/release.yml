@@ -1,0 +1,132 @@
+name: Release
+
+# Publishes a release when package.json on master carries a version that has
+# no tag yet: merge a "chore: release X.Y.Z" PR that bumps the version, and
+# once CI passes on that commit this workflow
+#   1. publishes node-firebird@X.Y.Z to npm (with provenance),
+#   2. pushes the annotated tag vX.Y.Z,
+#   3. creates the GitHub release vX.Y.Z with generated notes.
+# Each step checks its own state first, so a failed run can be re-run (or
+# started by hand from the Actions tab) and only does what is missing.
+# A version with a prerelease part (2.26.0-beta.1) goes to the npm dist-tag
+# `next` and is marked as a prerelease.
+#
+# npm authentication: trusted publishing (OIDC). On npmjs.com, add this
+# repository and workflow file (release.yml) as a trusted publisher of
+# node-firebird. An NPM_TOKEN secret, if set, is used instead.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [master]
+  workflow_dispatch:
+
+# never two releases at once, and never cancel one halfway
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    # after a successful CI run of a push to master (not of a PR), or by hand
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'master')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # push the tag, create the release
+      id-token: write # npm trusted publishing and provenance
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        ref: ${{ env.SHA }}
+        fetch-depth: 0 # tags, and history for the release notes
+
+    - name: Check what is missing
+      id: state
+      run: |
+        NAME=$(node -p "require('./package.json').name")
+        VERSION=$(node -p "require('./package.json').version")
+        TAG="v$VERSION"
+        echo "name=$NAME" >> "$GITHUB_OUTPUT"
+        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+        echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+        if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+          TAGGED=true
+          TAG_SHA=$(git rev-list -n 1 "$TAG")
+          if [ "$TAG_SHA" != "$SHA" ]; then
+            # an older commit carries this version: nothing new to release
+            echo "$TAG already tags $TAG_SHA; nothing to release for $SHA"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+        else
+          TAGGED=false
+        fi
+        if npm view "$NAME@$VERSION" version >/dev/null 2>&1; then PUBLISHED=true; else PUBLISHED=false; fi
+        if gh release view "$TAG" >/dev/null 2>&1; then RELEASED=true; else RELEASED=false; fi
+        case "$VERSION" in *-*) PRERELEASE=true ;; *) PRERELEASE=false ;; esac
+
+        echo "tagged=$TAGGED" >> "$GITHUB_OUTPUT"
+        echo "published=$PUBLISHED" >> "$GITHUB_OUTPUT"
+        echo "released=$RELEASED" >> "$GITHUB_OUTPUT"
+        echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+        if [ "$TAGGED$PUBLISHED$RELEASED" = truetruetrue ]; then
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+        fi
+        echo "$NAME $VERSION: tagged=$TAGGED published=$PUBLISHED released=$RELEASED prerelease=$PRERELEASE"
+
+    - uses: actions/setup-node@v6
+      if: steps.state.outputs.skip != 'true' && steps.state.outputs.published != 'true'
+      with:
+        node-version: 24
+        registry-url: https://registry.npmjs.org
+        cache: npm
+
+    # trusted publishing needs npm 11.5.1 or later
+    - name: Update npm
+      if: steps.state.outputs.skip != 'true' && steps.state.outputs.published != 'true'
+      run: npm install -g npm@^11.5.1
+
+    - name: Install (builds via prepare)
+      if: steps.state.outputs.skip != 'true' && steps.state.outputs.published != 'true'
+      run: npm ci
+
+    - name: Publish to npm
+      if: steps.state.outputs.skip != 'true' && steps.state.outputs.published != 'true'
+      env:
+        NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        DIST_TAG: ${{ steps.state.outputs.prerelease == 'true' && 'next' || 'latest' }}
+      run: npm publish --provenance --access public --tag "$DIST_TAG"
+
+    - name: Push tag
+      if: steps.state.outputs.skip != 'true' && steps.state.outputs.tagged != 'true'
+      env:
+        TAG: ${{ steps.state.outputs.tag }}
+        VERSION: ${{ steps.state.outputs.version }}
+      run: |
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git tag -a "$TAG" -m "node-firebird $VERSION" "$SHA"
+        git push origin "refs/tags/$TAG"
+
+    - name: Create GitHub release
+      if: steps.state.outputs.skip != 'true' && steps.state.outputs.released != 'true'
+      env:
+        TAG: ${{ steps.state.outputs.tag }}
+        PRERELEASE: ${{ steps.state.outputs.prerelease }}
+      run: |
+        FLAGS=()
+        if [ "$PRERELEASE" = true ]; then FLAGS+=(--prerelease); else FLAGS+=(--latest); fi
+        gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes "${FLAGS[@]}"
