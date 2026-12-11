@@ -6,7 +6,8 @@ import { fromCallback, toError, type Callback, type SimpleCallback } from './cal
 import Const from './wire/const';
 import { escape, resetSessionByQuery, wireOnlyTransactionOptions } from './utils';
 import { parseNamedPlaceholders } from './named-params';
-import { checkTemporalTarget, temporalKind, wallDate, type TemporalKind, type TemporalTarget } from './temporal';
+import { checkTemporalTarget, temporalKind, wallDate, wantsTemporal, requireTemporal, toPlainDate, toPlainTime, toPlainDateTime, toZonedDateTime, zonedTimeText, type TemporalKind, type TemporalTarget } from './temporal';
+import { offsetText } from './time-zones';
 import { makeSqlTag, type SqlTag } from './sql-template';
 import { resolveKeyTransform, setCell } from './wire/xsqlvar';
 import Pool from './pool';
@@ -253,6 +254,52 @@ function transformObjectRow(
     return out;
 }
 
+/** Whether the `temporal` option is on: the query's, else the connection's. */
+function temporalResults(queryOptions: any, options: any): boolean {
+    if (!wantsTemporal(queryOptions && queryOptions.temporal !== undefined ? queryOptions : options)) return false;
+    requireTemporal();
+    return true;
+}
+
+/**
+ * Turn node-firebird-driver's values in a row into Temporal ones (the
+ * `temporal` option). It gives DATE, TIME and TIMESTAMP as local Dates
+ * (millisecond precision) and the WITH TIME ZONE types as
+ * { date (the UTC instant), timeZone, offset (minutes) }.
+ */
+function temporalRow(descs: Array<{ type: number }>, row: any[]): void {
+    for (let i = 0; i < descs.length && i < row.length; i++) {
+        const v = row[i];
+        if (v === null || v === undefined) continue;
+        switch (descs[i].type & ~1) {
+            case 570: // SQL_TYPE_DATE
+                if (v instanceof Date) row[i] = toPlainDate(v.getFullYear(), v.getMonth() + 1, v.getDate());
+                break;
+            case 560: // SQL_TYPE_TIME
+                if (v instanceof Date) row[i] = toPlainTime(v.getHours(), v.getMinutes(), v.getSeconds(), v.getMilliseconds() * 10);
+                break;
+            case 510: // SQL_TIMESTAMP
+                if (v instanceof Date) {
+                    row[i] = toPlainDateTime(v.getFullYear(), v.getMonth() + 1, v.getDate(),
+                        v.getHours(), v.getMinutes(), v.getSeconds(), v.getMilliseconds() * 10);
+                }
+                break;
+            case 32754: case 32748: // SQL_TIMESTAMP_TZ(_EX)
+                if (v.date instanceof Date) {
+                    row[i] = toZonedDateTime(BigInt(v.date.getTime()) * 1000000n, v.timeZone || null, v.offset);
+                }
+                break;
+            case 32756: case 32750: // SQL_TIME_TZ(_EX)
+                if (v.date instanceof Date) {
+                    const d: Date = v.date;
+                    const ticks = ((d.getUTCHours() * 60 + d.getUTCMinutes()) * 60 + d.getUTCSeconds()) * 10000 + d.getUTCMilliseconds() * 10;
+                    row[i] = zonedTimeText(ticks, v.timeZone || offsetText(v.offset || 0), v.offset);
+                }
+                break;
+        }
+    }
+}
+
 /**
  * A Temporal parameter in the form node-firebird-driver binds: a local Date
  * for DATE / TIME / TIMESTAMP (millisecond precision), { date, timeZone }
@@ -396,10 +443,14 @@ export class NativeTransaction {
     private async _resolveRowBlobs(
         stmt: any,
         row: any,
-        asObject: boolean
+        asObject: boolean,
+        temporal = false
     ): Promise<any> {
         const outDescs: Array<{ type: number; subType: number; charSet: number; alias: string }> | undefined =
             stmt._outDescriptors;
+        if (temporal && outDescs && Array.isArray(row)) {
+            temporalRow(outDescs, row);
+        }
         if (!outDescs || !stmt._hasOutputBlobs || !row) {
             return row;
         }
@@ -448,6 +499,7 @@ export class NativeTransaction {
             const transformFn = resolveKeyTransform(options, this.db.options);
             const fetchSize = (options && options.fetchSize) || (this.db.options && this.db.options.fetchSize);
             const fetchOpts = fetchSize ? { fetchSize } : undefined;
+            const temporal = temporalResults(options, this.db.options);
 
             if (stmt.hasResultSet) {
                 isSelect = true;
@@ -460,7 +512,7 @@ export class NativeTransaction {
                             const chunk = await rs.fetch(fetchOpts);
                             if (!chunk || chunk.length === 0) break;
                             for (let i = 0; i < chunk.length; i++) {
-                                const resolved = await this._resolveRowBlobs(stmt, chunk[i], false);
+                                const resolved = await this._resolveRowBlobs(stmt, chunk[i], false, temporal);
                                 allRows.push(transformObjectRow(objectRow(resolved, rowLabels), lowercaseKeys, transformFn));
                             }
                         }
@@ -469,7 +521,7 @@ export class NativeTransaction {
                             const chunk = await rs.fetch(fetchOpts);
                             if (!chunk || chunk.length === 0) break;
                             for (let i = 0; i < chunk.length; i++) {
-                                const resolved = await this._resolveRowBlobs(stmt, chunk[i], false);
+                                const resolved = await this._resolveRowBlobs(stmt, chunk[i], false, temporal);
                                 allRows.push(resolved);
                             }
                         }
@@ -500,14 +552,14 @@ export class NativeTransaction {
                 if (labels.length > 0) {
                     if (asObject) {
                         const arr = await stmt.executeSingleton(this.nativeTx, values);
-                        const resolved = await this._resolveRowBlobs(stmt, arr || [], false);
+                        const resolved = await this._resolveRowBlobs(stmt, arr || [], false, temporal);
                         const transformed = transformObjectRow(objectRow(resolved, labels), lowercaseKeys, transformFn);
                         resultValue = options && options.withMeta
                             ? { rows: [transformed], fields: labels.map((alias) => ({ alias, field: alias })), affectedRows: 1, warnings: [] }
                             : transformed;
                     } else {
                         const arr = await stmt.executeSingleton(this.nativeTx, values);
-                        const resolved = await this._resolveRowBlobs(stmt, arr, false);
+                        const resolved = await this._resolveRowBlobs(stmt, arr, false, temporal);
                         resultValue = options && options.withMeta
                             ? { rows: [resolved], fields: labels.map((alias) => ({ alias, field: alias })), affectedRows: 1, warnings: [] }
                             : resolved;
@@ -641,6 +693,7 @@ export class NativeTransaction {
                 const values = await this._normalizeInputValues(stmt, rawValues);
                 const lowercaseKeys = Boolean(this.db.options && this.db.options.lowercase_keys);
                 const transformFn = resolveKeyTransform(queryOpts, this.db.options);
+                const temporal = temporalResults(queryOpts, this.db.options);
                 const rs = await stmt.executeQuery(this.nativeTx, values);
                 const rowLabels: string[] = asObject ? ((await stmt.columnLabels) || []) : [];
                 try {
@@ -649,7 +702,7 @@ export class NativeTransaction {
                         const batch = await rs.fetch();
                         if (!batch || batch.length === 0) break;
                         for (let i = 0; i < batch.length; i++) {
-                            const resolved = await this._resolveRowBlobs(stmt, batch[i], false);
+                            const resolved = await this._resolveRowBlobs(stmt, batch[i], false, temporal);
                             const row = asObject
                                 ? transformObjectRow(objectRow(resolved, rowLabels), lowercaseKeys, transformFn)
                                 : resolved;

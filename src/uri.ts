@@ -5,6 +5,7 @@
  ***************************************/
 
 import type { Options } from './types';
+import { temporalUnavailable } from './temporal';
 
 /**
  * Option keys coerced to boolean when they arrive as URI query parameters.
@@ -13,7 +14,7 @@ import type { Options } from './types';
 const BOOLEAN_KEYS = new Set([
     'lowercase_keys', 'blobAsText', 'wireCompression', 'manager',
     'namedPlaceholders', 'enableKeepAlive', 'eventBaseline',
-    'native', 'embedded', 'wasm',
+    'native', 'embedded', 'wasm', 'temporal',
 ]);
 
 /** Option keys coerced to number when they arrive as URI query parameters. */
@@ -285,6 +286,10 @@ export function normalizeOptions<T>(options: T | string): T {
             throw new Error('Invalid dateStrings option: ' + JSON.stringify(dateStrings) +
                 ' (expected boolean or array of "DATE", "TIME", "TIMESTAMP")');
         }
+    }
+    const temporalError = temporalUnavailable(normalized);
+    if (temporalError) {
+        throw temporalError;
     }
     return normalized;
 }

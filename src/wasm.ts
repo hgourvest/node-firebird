@@ -16,7 +16,7 @@ import { fromCallback, toError, type Callback, type SimpleCallback } from './cal
 import Const from './wire/const';
 import { buildSchemaSearchPath, escape, resetSessionByQuery, wireOnlyTransactionOptions } from './utils';
 import { parseNamedPlaceholders } from './named-params';
-import { temporalKind, temporalText, type TemporalTarget } from './temporal';
+import { temporalKind, temporalText, wantsTemporal, requireTemporal, type TemporalTarget } from './temporal';
 import { makeSqlTag, type SqlTag } from './sql-template';
 import { resolveKeyTransform, setCell } from './wire/xsqlvar';
 import Pool from './pool';
@@ -550,10 +550,64 @@ interface Converter {
     (value: any): any;
 }
 
+/**
+ * Temporal results (the `temporal` option) from the engine's text: DATE,
+ * TIME and TIMESTAMP as Plain types, TIMESTAMP WITH TIME ZONE as a
+ * ZonedDateTime of its wall clock in its zone (a wall time repeated by a
+ * DST fold resolves to the earlier instant: the text does not say which),
+ * and TIME WITH TIME ZONE as the text itself. Text that does not parse is
+ * returned unchanged.
+ */
+function temporalConverter(type: number, zoneRegions: boolean): Converter | null {
+    const T = requireTemporal();
+    const guard = (fn: (text: string) => any): Converter => (v: any) => {
+        if (typeof v !== 'string') return v;
+        try {
+            return fn(v);
+        } catch {
+            return v;
+        }
+    };
+    switch (type) {
+        case SQL_TYPE_DATE:
+            return guard((v) => T.PlainDate.from(v));
+        case SQL_TYPE_TIME:
+            return guard((v) => T.PlainTime.from(v));
+        case SQL_TIMESTAMP:
+            return guard((v) => T.PlainDateTime.from(v.replace(' ', 'T')));
+        case SQL_TIMESTAMP_TZ:
+        case SQL_TIMESTAMP_TZ_EX:
+            return guard((v) => {
+                const m = /^(\S+)[T ](\S+) (\S+)$/.exec(v);
+                if (!m) return v;
+                // an engine built without time zone data reads every region as UTC
+                const zone = zoneRegions || /^[+-]/.test(m[3]) ? m[3] : 'UTC';
+                return T.PlainDateTime.from(m[1] + 'T' + m[2]).toZonedDateTime(zone, { disambiguation: 'earlier' });
+            });
+        default:
+            return null; // TIME WITH TIME ZONE: the text as it is
+    }
+}
+
 function buildConverters(fields: any[], options: any, zoneRegions: boolean): Array<Converter | null> {
     const mode = (options && options.numericMode) || Const.NUMERIC_MODE_LOSSY;
+    const temporal = wantsTemporal(options);
     return fields.map((f) => {
         const type = f.type;
+        if (temporal) {
+            switch (type) {
+                case SQL_TYPE_DATE:
+                case SQL_TYPE_TIME:
+                case SQL_TIMESTAMP:
+                    if (wantsDateString(type === SQL_TYPE_DATE ? 'DATE' : type === SQL_TYPE_TIME ? 'TIME' : 'TIMESTAMP', options)) break;
+                    return temporalConverter(type, zoneRegions);
+                case SQL_TIMESTAMP_TZ:
+                case SQL_TIMESTAMP_TZ_EX:
+                case SQL_TIME_TZ:
+                case SQL_TIME_TZ_EX:
+                    return temporalConverter(type, zoneRegions);
+            }
+        }
         switch (type) {
             case SQL_SHORT:
             case SQL_LONG:
@@ -602,8 +656,12 @@ function shapeRows(result: any, asObject: boolean, options: any, queryOptions: Q
     const rawRows: any[][] = result.rows || [];
     // per-query dateStrings overrides the connection option, as on the wire backend
     const converters = buildConverters(fields,
-        queryOptions && queryOptions.dateStrings !== undefined
-            ? { ...options, dateStrings: queryOptions.dateStrings }
+        queryOptions && (queryOptions.dateStrings !== undefined || queryOptions.temporal !== undefined)
+            ? {
+                ...options,
+                ...(queryOptions.dateStrings !== undefined ? { dateStrings: queryOptions.dateStrings } : null),
+                ...(queryOptions.temporal !== undefined ? { temporal: queryOptions.temporal } : null),
+            }
             : options, zoneRegions);
     const lowercaseKeys = Boolean(options && options.lowercase_keys);
     const transformFn = resolveKeyTransform(queryOptions, options);

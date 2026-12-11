@@ -230,6 +230,7 @@ options.nestTables = false; // true nests object rows by source table (row[table
 options.transformKeys = undefined; // 'camel' (FIRST_NAME → firstName) or a (key) => key mapper for object-row keys — see Transforming row keys (transformKeys). Overridable per query
 options.numericMode = Firebird.NUMERIC_MODE_LOSSY; // INT64/INT128 result policy: LOSSY (default), SAFE, or STRING
 options.dateStrings = false; // true (or ['DATE', 'TIME', 'TIMESTAMP']) returns zone-less temporal columns as exact stored strings with 4 fractional digits instead of JS Date; overridable per query
+options.temporal = false; // true returns DATE / TIME / TIMESTAMP as Temporal.PlainDate / PlainTime / PlainDateTime and TIMESTAMP WITH TIME ZONE as a ZonedDateTime (Node 26+); overridable per query
 options.typeCast = undefined; // optional; custom type parser called for every result column value (see Custom type parsers)
 options.statementCacheSize = 0; // optional; per-connection LRU cache of prepared statements, 0 = disabled (see Prepared-statement cache)
 ```
@@ -1001,8 +1002,40 @@ await db.queryAsync('INSERT INTO EVENTS (DAY, STARTS_AT, AT) VALUES (?, ?, ?)', 
 - Any other column type receives the value's ISO text, and `db.escape()`
   writes a Firebird literal.
 
-Results are still returned as `Date` objects, or as strings with
-`dateStrings`.
+### Temporal results
+
+With `temporal: true` (a connection option, overridable per query),
+temporal columns come back as `Temporal` values instead of `Date` objects:
+
+| Column type | Result |
+| --- | --- |
+| `DATE` | `Temporal.PlainDate` |
+| `TIME` | `Temporal.PlainTime` |
+| `TIMESTAMP` | `Temporal.PlainDateTime` |
+| `TIMESTAMP WITH TIME ZONE` | `Temporal.ZonedDateTime`, in the value's own zone |
+| `TIME WITH TIME ZONE` | a string, as Firebird writes it: `'12:34:56.7890 Europe/Bucharest'` |
+
+```js
+const db = await Firebird.attachAsync({ ...options, temporal: true });
+const [row] = await db.queryAsync('SELECT DAY, STARTS_AT, AT FROM EVENTS');
+row.DAY.toString();       // '2024-06-30'
+row.STARTS_AT.toString(); // '2024-06-30T09:15:00.1234'
+row.AT.toString();        // '2024-06-30T09:15:00+03:00[Europe/Bucharest]'
+```
+
+- Values keep Firebird's full precision of 100 µs on the wire and WASM
+  backends. The native backend reads through node-firebird-driver, which
+  gives milliseconds.
+- Temporal has no time of day with a zone, so `TIME WITH TIME ZONE` stays
+  text. Its wall time in a region uses that region's offset on 2020-01-01,
+  as Firebird does.
+- A type listed in `dateStrings` stays a string.
+- Without a `Temporal` global, attaching with `temporal: true`, or a
+  query with `{ temporal: true }`, fails with an error saying so.
+- The WASM engine resolves `WITH TIME ZONE` values from their text. It may
+  have no time zone data, and then it reads every region as UTC. The
+  results say UTC too, as its `Date` results do. A wall time that a
+  daylight-saving fold repeats resolves to the earlier instant.
 
 ### Custom type parsers (typeCast)
 
@@ -2722,7 +2755,7 @@ You can also use the `Firebird.native` namespace directly (`Firebird.native.atta
 
 - `node-firebird-driver-native` reads every `SMALLINT`, `INTEGER`, `BIGINT` and `NUMERIC` column as `DOUBLE PRECISION`. Values beyond 2^53 lose precision, and `numericMode` has no effect.
 - Errors carry the engine message but no `gdscode`.
-- `dateStrings` is not supported. `DATE`, `TIME` and `TIMESTAMP` are always `Date` objects.
+- `dateStrings` is not supported. `DATE`, `TIME` and `TIMESTAMP` are `Date` objects, or Temporal values (to the millisecond) with `temporal: true`.
 - Binary BLOBs are `Buffer`s, as on the WASM backend. On the wire backend they are reader functions.
 
 ### Embedded WebAssembly engine (`firebird-wasm`)

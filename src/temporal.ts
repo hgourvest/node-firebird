@@ -23,6 +23,8 @@
  * receives the value's text.
  */
 
+import { offsetText } from './time-zones';
+
 export type TemporalKind = 'PlainDate' | 'PlainTime' | 'PlainDateTime' | 'Instant' | 'ZonedDateTime';
 
 /** The Firebird type family a parameter is sent as. */
@@ -176,4 +178,111 @@ export function wallDate(value: any, kind: TemporalKind): Date {
     else d.setFullYear(1970, 0, 1);
     d.setHours(f.hour || 0, f.minute || 0, f.second || 0, f.millisecond || 0);
     return d;
+}
+
+/***************************************
+ *
+ *   Temporal results (the `temporal` option)
+ *
+ ***************************************/
+
+/*
+ * With `temporal: true`, DATE, TIME and TIMESTAMP columns come back as
+ * Temporal.PlainDate, PlainTime and PlainDateTime (exact to Firebird's
+ * 100 µs), and TIMESTAMP WITH TIME ZONE as a ZonedDateTime in the value's own
+ * zone. Temporal has no zoned time-of-day, so TIME WITH TIME ZONE comes back
+ * as Firebird writes it: '12:34:56.7890 Europe/Bucharest'. A type listed in
+ * `dateStrings` stays a string.
+ */
+
+/** True when results should be Temporal objects. */
+export function wantsTemporal(options: { temporal?: boolean } | null | undefined): boolean {
+    return Boolean(options && options.temporal === true);
+}
+
+/** The error to report when results should be Temporal but there is no Temporal, else null. */
+export function temporalUnavailable(options: { temporal?: boolean } | null | undefined): Error | null {
+    if (!wantsTemporal(options) || (globalThis as any).Temporal) return null;
+    return new Error(TEMPORAL_MISSING);
+}
+
+const TEMPORAL_MISSING = 'The temporal option needs Temporal: Node.js 26 or later, or a polyfill installed as globalThis.Temporal';
+
+/** The Temporal namespace, or an error naming the option. */
+export function requireTemporal(): any {
+    const T = (globalThis as any).Temporal;
+    if (!T) {
+        throw new Error(TEMPORAL_MISSING);
+    }
+    return T;
+}
+
+/** Split 100 µs ticks of a second (0..9999) into Temporal's fields. */
+function fractionFields(ticks: number): { millisecond: number; microsecond: number } {
+    return { millisecond: Math.floor(ticks / 10), microsecond: (ticks % 10) * 100 };
+}
+
+export function toPlainDate(year: number, month: number, day: number): any {
+    return new (requireTemporal().PlainDate)(year, month, day);
+}
+
+export function toPlainTime(hour: number, minute: number, second: number, ticks: number): any {
+    const f = fractionFields(ticks);
+    return new (requireTemporal().PlainTime)(hour, minute, second, f.millisecond, f.microsecond);
+}
+
+export function toPlainDateTime(
+    year: number, month: number, day: number,
+    hour: number, minute: number, second: number, ticks: number
+): any {
+    const f = fractionFields(ticks);
+    return new (requireTemporal().PlainDateTime)(year, month, day, hour, minute, second, f.millisecond, f.microsecond);
+}
+
+const NS_PER_TICK = 100000n;
+const TICKS_PER_DAY = 864000000;
+
+/** Epoch nanoseconds of Firebird UTC { date (MJD), time (ticks) } parts. */
+export function partsToEpochNs(date: number, time: number): bigint {
+    return (BigInt(date - 40587) * BigInt(TICKS_PER_DAY) + BigInt(time)) * NS_PER_TICK;
+}
+
+/**
+ * A ZonedDateTime of the instant in `zone`. A zone Temporal does not know
+ * falls back to the fixed offset when the server sent one, else UTC.
+ */
+export function toZonedDateTime(epochNs: bigint, zone: string | null, offsetMinutes?: number | null): any {
+    const instant = requireTemporal().Instant.fromEpochNanoseconds(epochNs);
+    if (zone) {
+        try {
+            return instant.toZonedDateTimeISO(zone);
+        } catch {
+            // not in this runtime's time zone data
+        }
+    }
+    return instant.toZonedDateTimeISO(offsetMinutes == null ? 'UTC' : offsetText(offsetMinutes));
+}
+
+/** Offset in minutes of `zone` on 2020-01-01, the date Firebird uses for TIME WITH TIME ZONE. */
+function baseDateOffset(zone: string): number {
+    try {
+        const zdt = requireTemporal().Instant.fromEpochMilliseconds(Date.UTC(2020, 0, 1)).toZonedDateTimeISO(zone);
+        return Math.round(zdt.offsetNanoseconds / 60e9);
+    } catch {
+        return 0;
+    }
+}
+
+/**
+ * TIME WITH TIME ZONE as Firebird writes it ('12:34:56.7890 Europe/Bucharest')
+ * from its UTC time of day in ticks. The offset is the server's when it sent
+ * one, else the zone's on 2020-01-01.
+ */
+export function zonedTimeText(utcTicks: number, zone: string, offsetMinutes?: number | null): string {
+    const offset = offsetMinutes == null ? baseDateOffset(zone) : offsetMinutes;
+    let wall = (utcTicks + offset * 600000) % TICKS_PER_DAY;
+    if (wall < 0) wall += TICKS_PER_DAY;
+    const totalSeconds = Math.floor(wall / 10000);
+    return pad(Math.floor(totalSeconds / 3600)) + ':' + pad(Math.floor(totalSeconds / 60) % 60) + ':' +
+        pad(totalSeconds % 60) + '.' + pad(wall % 10000, 4) + ' ' + zone;
 }
