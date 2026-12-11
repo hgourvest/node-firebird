@@ -40,13 +40,20 @@ async function handshake(opts) {
     }
 }
 
+const SRP_PLUGINS = ['Srp512', 'Srp384', 'Srp256', 'Srp'];
+
 describe('auth plugin cache (E2)', function () {
     let accepted;
+    // The plugin a second connection leads with: the accepted one if it is an
+    // SRP variant, else the default (Legacy_Auth is never remembered; the CI
+    // servers list it first in AuthServer).
+    let remembered;
 
     beforeAll(async function () {
         const db = await new Promise((resolve, reject) =>
             Firebird.attachOrCreate(options, (err, d) => err ? reject(err) : resolve(d)));
         accepted = db.connection.accept.pluginName;
+        remembered = SRP_PLUGINS.includes(accepted) ? accepted : 'Srp512';
         await detach(db);
     });
 
@@ -66,17 +73,17 @@ describe('auth plugin cache (E2)', function () {
         assert.equal(firstAccepted, accepted);
 
         const [secondOffered, secondAccepted] = await handshake(options);
-        assert.equal(secondOffered, accepted);
+        assert.equal(secondOffered, remembered);
         assert.equal(secondAccepted, accepted);
     });
 
     it('keeps one entry per user', async function () {
         await handshake(options);
         const [offered] = await handshake(Config.extends(options, { user: 'sysdba' }));
-        assert.equal(offered, accepted, 'user names are case-insensitive');
+        assert.equal(offered, remembered, 'user names are case-insensitive');
         await assert.rejects(attach(Config.extends(options, { user: 'NO_SUCH_USER_E2' })));
         const [stillOffered] = await handshake(options);
-        assert.equal(stillOffered, accepted);
+        assert.equal(stillOffered, remembered);
     });
 
     it('does not remember a failed login', async function () {
