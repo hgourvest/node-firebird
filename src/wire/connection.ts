@@ -347,9 +347,9 @@ class Connection {
     _statementCacheSize: number;
     _statementCache: Map<string, Statement> | null;
     _messageFile: string;
-    /** fb_feature_named_parameters of this attachment, once probed */
-    _namedParamsSupport?: boolean;
-    _namedParamsWaiters?: ((supported: boolean) => void)[];
+    /** fb_info_features of this attachment (fb_feature_* bytes), once probed */
+    _features?: number[];
+    _featuresWaiters?: ((features: number[]) => void)[];
     _authStartTime: number | undefined;
     /** Auth plugin named in the last op_connect (for tests and debugging). */
     _offeredAuthPlugin: string | undefined;
@@ -1337,7 +1337,7 @@ class Connection {
             }
     
             self.dbhandle = ret!.handle;
-            self._namedParamsSupport = undefined;
+            self._features = undefined;
             if (callback)
                 callback(undefined, ret);
             if (!db && ret)
@@ -1487,7 +1487,7 @@ class Connection {
     
             if (ret)
                 self.dbhandle = ret.handle;
-                self._namedParamsSupport = undefined;
+                self._features = undefined;
 
             if (callback)
                 callback(err, ret);
@@ -2811,35 +2811,59 @@ class Connection {
 
 
     /**
-     * Whether the server parses `:name` parameters itself (Firebird 6,
-     * fb_feature_named_parameters). Asked once per connection with
-     * op_info_database / fb_info_features, and only on Protocol 20+: older
-     * servers answer false without a round trip.
+     * The fb_feature_* bytes the server reports for this attachment
+     * (fb_info_features). Asked once per connection with op_info_database,
+     * and only on Protocol 16+ (Firebird 4): older servers answer an empty
+     * list without a round trip. A failed probe also answers an empty list.
      */
-    supportsNamedParameters(callback: (supported: boolean) => void) {
-        if (this._namedParamsSupport !== undefined) {
-            callback(this._namedParamsSupport);
+    features(callback: (features: number[]) => void) {
+        if (this._features !== undefined) {
+            callback(this._features);
             return;
         }
-        if (!this.accept || this.accept.protocolVersion < Const.PROTOCOL_VERSION20 || this._isClosed) {
-            callback(false);
+        if (!this.accept || this.accept.protocolVersion < Const.PROTOCOL_VERSION16 || this._isClosed) {
+            callback([]);
             return;
         }
-        var waiters = this._namedParamsWaiters;
+        var waiters = this._featuresWaiters;
         if (waiters) {
             waiters.push(callback);
             return;
         }
-        waiters = this._namedParamsWaiters = [callback];
+        waiters = this._featuresWaiters = [callback];
         var self = this;
         this.databaseInfo([Const.fb_info_features, Const.isc_info_end], function(err?: Error | null, info?: WireResponse) {
             var features = err ? [] : parseInfoBytes(info && info.buffer, Const.fb_info_features);
-            // a failed probe (old snapshot, closed socket) means "no": the
-            // client-side rewrite still works everywhere
-            self._namedParamsSupport = features.indexOf(Const.fb_feature_named_parameters) !== -1;
-            self._namedParamsWaiters = undefined;
+            self._features = features;
+            self._featuresWaiters = undefined;
             for (var i = 0; i < waiters!.length; i++)
-                waiters![i](self._namedParamsSupport);
+                waiters![i](features);
+        });
+    }
+
+    /**
+     * Whether the server parses `:name` parameters itself (Firebird 6,
+     * fb_feature_named_parameters). Servers older than Protocol 20 answer
+     * false without a round trip; a failed probe also means false, since the
+     * client-side rewrite works everywhere.
+     */
+    supportsNamedParameters(callback: (supported: boolean) => void) {
+        if (!this.accept || this.accept.protocolVersion < Const.PROTOCOL_VERSION20) {
+            callback(false);
+            return;
+        }
+        this.features(function(features) {
+            callback(features.indexOf(Const.fb_feature_named_parameters) !== -1);
+        });
+    }
+
+    /**
+     * Whether the server supports ALTER SESSION RESET (Firebird 4+,
+     * fb_feature_session_reset).
+     */
+    supportsSessionReset(callback: (supported: boolean) => void) {
+        this.features(function(features) {
+            callback(features.indexOf(Const.fb_feature_session_reset) !== -1);
         });
     }
 

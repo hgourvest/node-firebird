@@ -33,6 +33,8 @@ type AttachFn = (options: any, callback: Callback) => void;
  * after it was created — Postgres.js's max_lifetime). Retirement happens
  * when the connection is returned to the pool, and the sweep also closes
  * over-lifetime idle connections; a replacement is created on demand.
+ * options.resetOnRelease runs ALTER SESSION RESET (Firebird 4+) on every
+ * connection returned to the pool before the next caller can borrow it.
  */
 class Pool extends Events.EventEmitter {
     attach: AttachFn;
@@ -45,6 +47,7 @@ class Pool extends Events.EventEmitter {
     idleTimeoutMillis: number;
     maxUses: number;
     maxLifetimeMillis: number;
+    resetOnRelease: boolean;
     pingIntervalMillis: number;
     pingTimeoutMillis: number;
     pending: Callback[];
@@ -64,6 +67,7 @@ class Pool extends Events.EventEmitter {
         this.idleTimeoutMillis = (options && options.idleTimeoutMillis > 0) ? options.idleTimeoutMillis : 0;
         this.maxUses = (options && options.maxUses > 0) ? options.maxUses : 0;
         this.maxLifetimeMillis = (options && options.maxLifetimeMillis > 0) ? options.maxLifetimeMillis : 0;
+        this.resetOnRelease = Boolean(options && options.resetOnRelease);
         this.pingIntervalMillis = (options && options.pingIntervalMillis > 0) ? options.pingIntervalMillis : 0;
         this.pingTimeoutMillis = (options && options.pingTimeoutMillis > 0)
             ? options.pingTimeoutMillis
@@ -107,6 +111,43 @@ class Pool extends Events.EventEmitter {
             });
         } catch (e) {
             self._emitError(e, db);
+        }
+    }
+
+    /** Return a released connection to the idle list. */
+    _makeIdle(db: any): void {
+        db.__poolIdleSince = Date.now();
+        this.pooldb.push(db);
+        this.emit('release', db);
+    }
+
+    /**
+     * resetOnRelease: run ALTER SESSION RESET on a released connection, then
+     * make it idle. A connection whose reset fails (an open transaction left
+     * by the caller, a dropped socket) is closed instead and replaced on
+     * demand; the error goes to the 'error' event.
+     */
+    _resetAndRelease(db: any): void {
+        var self = this;
+        var done = false;
+        function finish(err?: any) {
+            if (done) return;
+            done = true;
+            if (err) self._emitError(err, db);
+            if (self._isDead(db)) {
+                self._forget(db);
+            } else if (err || self._destroyed) {
+                self._retire(db);
+            } else {
+                self._makeIdle(db);
+            }
+            self.dbinuse--;
+            self.check();
+        }
+        try {
+            db.resetSession(function(err?: any) { finish(err); });
+        } catch (e) {
+            finish(e);
         }
     }
 
@@ -342,10 +383,14 @@ class Pool extends Events.EventEmitter {
                             // pool. The re-fired detach event exits early via
                             // the internaldb guard above.
                             self._retire(db);
+                        } else if (self.resetOnRelease && typeof db.resetSession === 'function') {
+                            // the connection stays counted as in use until
+                            // the reset is answered, so no one borrows a
+                            // session that still holds the last caller's state
+                            self._resetAndRelease(db);
+                            return;
                         } else {
-                            db.__poolIdleSince = Date.now();
-                            self.pooldb.push(db);
-                            self.emit('release', db);
+                            self._makeIdle(db);
                         }
 
                         self.dbinuse--;

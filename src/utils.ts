@@ -230,3 +230,30 @@ export function buildSchemaSearchPath(options: { searchPath?: string | string[];
     }
     return list.length ? list.join(',') : null;
 }
+
+/**
+ * `db.resetSession()` for the backends that cannot read fb_info_features
+ * (native, WASM): run ALTER SESSION RESET, and treat the parser rejecting it
+ * (Firebird 3 and older: "Token unknown") as "no session reset", remembered
+ * on the object so later calls send nothing.
+ */
+export function resetSessionByQuery(
+    db: { _noSessionReset?: boolean; query(sql: string, params: any[], cb: (err?: any) => void): any },
+    callback?: (err?: any, reset?: boolean) => void
+): void {
+    if (db._noSessionReset) {
+        if (callback) callback(undefined, false);
+        return;
+    }
+    db.query('ALTER SESSION RESET', [], function(err?: any) {
+        if (err && (err.gdscode === 335544634 || /token unknown/i.test(String(err.message)))) {
+            db._noSessionReset = true;
+            if (callback) callback(undefined, false);
+            return;
+        }
+        if (callback) {
+            if (err) callback(err);
+            else callback(undefined, true);
+        }
+    });
+}

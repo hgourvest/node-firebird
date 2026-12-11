@@ -401,3 +401,9 @@ E3. **Authentication hardening** ✅ Implemented (default change planned for 3.0
    - **Bug fixed on the way:** `op_service_attach` always put the password in clear in its SPB, even on Firebird 3+ where `op_connect` had already authenticated. With wire encryption off, the password crossed the network in clear. It is now sent only before protocol 13, as `attach()` already did.
    - **Not covered:** the native backend follows fbclient's `AuthClient` setting.
    - **Tests:** `test/mock-server.js` (offered list, three refusal paths, option validation, the warning, no password in the service SPB) and `test/auth-plugins.js` (live, Firebird 3–6).
+
+E4. **Session reset when a connection returns to the pool** ✅ Implemented
+   - **Problem:** the pool handed the next borrower the session exactly as the last one left it: `USER_SESSION` context variables, rows of `ON COMMIT PRESERVE ROWS` temporary tables, and session settings such as `SET TIME ZONE`, `SET BIND` or `SET DECFLOAT`.
+   - **Change:** a new pool option, `resetOnRelease` (default false), runs `ALTER SESSION RESET` on every connection returned to the pool. The connection counts as active until the server answers, so no one can borrow it before the reset is done. If the reset fails, the connection is closed (`error` + `remove` events) and replaced on demand. The common cause is a borrower that released the connection with a transaction still open.
+   - **`db.resetSession()` / `resetSessionAsync()`** on every backend. It resolves to false, without sending anything, on a server that does not report `fb_feature_session_reset` (Firebird 3). The wire backend reads the server's `fb_info_features` once per attachment and shares the answer with the named-parameter check. The native and WASM backends send the statement and treat "Token unknown" as unsupported.
+   - **Tests:** `test/pool-session-reset.js`.

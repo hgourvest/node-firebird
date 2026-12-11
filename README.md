@@ -385,6 +385,7 @@ const pool = Firebird.pool(10, {
     maxLifetimeMillis: 3600000, // …or 1h after creation (Postgres.js's max_lifetime)
     pingIntervalMillis: 15000,  // verify connections idle >= 15s with op_ping on checkout
     pingTimeoutMillis: 2000,    // bound the checkout ping round-trip to 2s
+    resetOnRelease: true,       // ALTER SESSION RESET on release (Firebird 4+)
 });
 
 pool.on('connect', (db) => console.log('new server connection'));
@@ -418,6 +419,14 @@ console.log({
   before handing them out. If the ping fails or exceeds `pingTimeoutMillis`,
   the dead/blackholed connection is evicted (`remove` + `error` events) and a
   healthy replacement is acquired transparently.
+- `resetOnRelease` runs `ALTER SESSION RESET` on every connection returned
+  to the pool (Firebird 4+; nothing is sent to older servers), so the next
+  borrower does not inherit `USER_SESSION` context variables, rows of
+  `ON COMMIT PRESERVE ROWS` temporary tables, or session settings such as
+  `SET TIME ZONE` and `SET BIND`. The connection is handed out again only
+  after the server has answered. A connection released with a transaction
+  still open cannot be reset: it is closed (`error` + `remove` events) and
+  replaced on demand. `db.resetSessionAsync()` runs the same reset by hand.
 - `error` is a background-error channel (idle eviction failures and the
   like); unlike a plain `EventEmitter`, it is only emitted when a listener
   is attached, so existing applications keep working unchanged.
