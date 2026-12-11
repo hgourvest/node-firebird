@@ -394,6 +394,12 @@ export interface Database {
     ping(callback?: SimpleCallback): Database;
     ping(timeout: number, callback?: SimpleCallback): Database;
     pingAsync(timeout?: number): Promise<void>;
+    /**
+     * Run `ALTER SESSION RESET` (Firebird 4+). The callback's second argument
+     * is false when the server has no session reset and nothing was sent.
+     */
+    resetSession(callback?: (err: any, reset?: boolean) => void): Database;
+    resetSessionAsync(): Promise<boolean>;
 }
 
 export interface Transaction {
@@ -702,6 +708,17 @@ export interface Options {
      * demand. Default 0 (unlimited lifetime).
      */
     maxLifetimeMillis?: number;
+    /**
+     * Pool only: run `ALTER SESSION RESET` on every connection returned to
+     * the pool, before another caller can borrow it (mysql2's
+     * `COM_RESET_CONNECTION`). It clears context variables, the rows of
+     * `ON COMMIT PRESERVE ROWS` temporary tables and session settings left
+     * behind by the previous borrower. Firebird 4+; on older servers nothing
+     * is sent. A connection released with an open transaction cannot be
+     * reset: it is closed instead (`remove` + `error` events) and replaced
+     * on demand. Default false.
+     */
+    resetOnRelease?: boolean;
     /**
      * **Firebird 6.0+ only (Protocol 20+)**
      *

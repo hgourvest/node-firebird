@@ -364,6 +364,33 @@ for (const backend of BACKENDS) {
             await tx.commitAsync();
         });
 
+        test('resetSessionAsync clears context variables (Firebird 4+)', async () => {
+            const get = "SELECT RDB$GET_CONTEXT('USER_SESSION', 'E4') AS V FROM RDB$DATABASE";
+            await db.queryAsync("SELECT RDB$SET_CONTEXT('USER_SESSION', 'E4', 'x') AS R FROM RDB$DATABASE");
+            const reset = await db.resetSessionAsync();
+            const rows = await db.queryAsync(get);
+            // false only on a server without session reset (Firebird 3)
+            assert.strictEqual(rows[0].V, reset ? null : 'x');
+            if (!reset) await db.queryAsync("SELECT RDB$SET_CONTEXT('USER_SESSION', 'E4', NULL) AS R FROM RDB$DATABASE");
+        });
+
+        test('pool with resetOnRelease hands out a reset session', async () => {
+            const pool = Firebird.pool(1, { ...options, resetOnRelease: true });
+            try {
+                const first = await pool.getAsync();
+                await first.queryAsync("SELECT RDB$SET_CONTEXT('USER_SESSION', 'E4', 'x') AS R FROM RDB$DATABASE");
+                const reset = await first.resetSessionAsync();
+                const waiting = pool.getAsync();
+                first.detach();
+                const second = await waiting;
+                const rows = await second.queryAsync("SELECT RDB$GET_CONTEXT('USER_SESSION', 'E4') AS V FROM RDB$DATABASE");
+                if (reset) assert.strictEqual(rows[0].V, null);
+                second.detach();
+            } finally {
+                await new Promise(resolve => pool.destroy(resolve));
+            }
+        });
+
         test('pool hands out working connections', async () => {
             const pool = Firebird.pool(2, options);
             try {

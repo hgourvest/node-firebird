@@ -14,7 +14,7 @@ import fs from 'fs';
 import path from 'path';
 import { fromCallback, toError, type Callback, type SimpleCallback } from './callback';
 import Const from './wire/const';
-import { buildSchemaSearchPath, escape, wireOnlyTransactionOptions } from './utils';
+import { buildSchemaSearchPath, escape, resetSessionByQuery, wireOnlyTransactionOptions } from './utils';
 import { parseNamedPlaceholders } from './named-params';
 import { makeSqlTag, type SqlTag } from './sql-template';
 import { resolveKeyTransform, setCell } from './wire/xsqlvar';
@@ -1495,6 +1495,19 @@ export class WasmDatabase extends Events.EventEmitter {
 
     pingAsync(timeout?: number): Promise<void> {
         return fromCallback((cb) => this.ping(timeout, cb));
+    }
+
+    /**
+     * Reset the session with ALTER SESSION RESET (Firebird 4+). The callback's
+     * second argument is false when the server has no session reset.
+     */
+    resetSession(callback?: Callback<boolean>): this {
+        resetSessionByQuery(this as any, callback);
+        return this;
+    }
+
+    resetSessionAsync(): Promise<boolean> {
+        return fromCallback((cb) => this.resetSession(cb));
     }
 
     cancelAsync(kind?: number): Promise<void> {

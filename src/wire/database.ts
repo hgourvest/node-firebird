@@ -487,6 +487,32 @@ class Database extends Events.EventEmitter {
     }
 
     /**
+     * Reset the session with `ALTER SESSION RESET` (Firebird 4+): clears
+     * context variables, `ON COMMIT PRESERVE ROWS` temporary-table rows and
+     * session settings (time zone, DECFLOAT, `SET BIND`, timeouts) back to
+     * what the connection started with. The callback's second argument is
+     * true when the reset ran, false when the server has no session reset
+     * (Firebird 3 and older), in which case nothing is sent. Fails when the
+     * attachment has an open transaction.
+     */
+    resetSession(callback?: Callback<boolean>): this {
+        var self = this;
+        this.connection.supportsSessionReset(function(supported) {
+            if (!supported) {
+                if (callback) callback(undefined, false);
+                return;
+            }
+            self.query('ALTER SESSION RESET', [], function(err?: any) {
+                if (callback) {
+                    if (err) callback(err);
+                    else callback(undefined, true);
+                }
+            });
+        });
+        return this;
+    }
+
+    /**
      * The attachment's auxiliary event connection, opened on first use and
      * shared by all event managers until detach (as fbclient does). Opening
      * and closing one per manager races with the server's teardown of the
@@ -748,6 +774,11 @@ class Database extends Events.EventEmitter {
     pingAsync(timeout?: number): Promise<void> {
         var self = this;
         return fromCallback(function(cb) { self.ping(timeout, cb); });
+    }
+
+    resetSessionAsync(): Promise<boolean> {
+        var self = this;
+        return fromCallback(function(cb) { self.resetSession(cb); });
     }
 
     /**
