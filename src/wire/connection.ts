@@ -22,7 +22,7 @@ import {
     publishTransaction,
     type TransactionLifecycleAction,
 } from '../diagnostics';
-import type { QueueCallback, QueueEntry, WireResponse, FetchResult, InternalOptions, InternalQueryOptions, BatchCb, Quad, AcceptPacket } from './wire-types';
+import type { QueueCallback, QueueEntry, WireResponse, FetchResult, InternalOptions, InternalQueryOptions, BatchCb, Quad, AcceptPacket, PrefetchedBatch } from './wire-types';
 import type { BatchOptions, BatchResult, QueryParams, TransactionOptions, Isolation } from '../types';
 
 export interface BlobHandle extends WireResponse {
@@ -2588,6 +2588,33 @@ class Connection {
     
         callback!.statement = statement;
         this._queueEvent(callback);
+
+        // Pipeline the cursor's first op_fetch behind op_execute, as fbclient
+        // does with lazy send: both go out in one write and the server
+        // answers them in order, which saves a round trip per SELECT. If
+        // the execute fails, the server rejects the fetch too and fetchAll
+        // never runs, so that second error is dropped with the batch.
+        //
+        // Only when this execute is the connection's only outstanding
+        // request: otherwise the fetch would overtake requests issued while
+        // the execute is in flight (another transaction's commit, say). On
+        // Firebird 3, a read-committed fetch waits for an uncommitted row,
+        // so a fetch queued ahead of that row's commit on the same
+        // connection would never be answered.
+        statement._prefetch = null;
+        if (statement._prefetchNext && op === Const.op_execute && !this._isClosed && this._queue.length === 1) {
+            const batch: PrefetchedBatch = { settled: false, waiter: null };
+            statement._prefetch = batch;
+            this.fetch(statement, transaction, resolveFetchSize(statement, this.options), function(err?: Error | null, ret?: any) {
+                batch.settled = true;
+                batch.err = err;
+                batch.ret = ret;
+                const waiter = batch.waiter;
+                batch.waiter = null;
+                if (waiter) waiter(err, ret);
+            });
+        }
+        statement._prefetchNext = false;
     }
 
 
@@ -2836,6 +2863,13 @@ class Connection {
             }
         };
 
+        const prefetched = statement._prefetch;
+        statement._prefetch = null;
+        if (prefetched) {
+            if (prefetched.settled) loop(prefetched.err, prefetched.ret);
+            else prefetched.waiter = loop;
+            return;
+        }
         this.fetch(statement, transaction, fetchSize, loop);
     }
 

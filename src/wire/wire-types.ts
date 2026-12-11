@@ -127,3 +127,11 @@ export type InternalOptions = Options & {
     maxCachedQuery?: number;
     [key: string]: any;
 };
+
+/** A first op_fetch sent right behind op_execute (one round trip saved). */
+export interface PrefetchedBatch {
+    settled: boolean;
+    err?: Error | null;
+    ret?: any;
+    waiter: ((err?: Error | null, ret?: any) => void) | null;
+}

@@ -10,6 +10,7 @@ import type Connection from './connection';
 import type Transaction from './transaction';
 import type { SQLVarBase } from './xsqlvar';
 import type { QueryOptions, QueryParams } from '../types';
+import type { PrefetchedBatch } from './wire-types';
 
 class Statement {
     connection: Connection;
@@ -37,6 +38,11 @@ class Statement {
     _failed?: boolean;
     /** rows fetched so far by the current cursor (decodeResponse) */
     nbrowsfetched?: number;
+    /** set by the query path: send the first op_fetch together with the
+     *  next op_execute (see Connection.sendExecute) */
+    _prefetchNext?: boolean;
+    /** the pipelined first op_fetch, consumed by fetchAll */
+    _prefetch?: PrefetchedBatch | null;
 
     constructor(connection: Connection) {
         this.connection = connection;

@@ -33,6 +33,7 @@ module.exports = defineConfig({
             'test/query-meta.js',
             'test/sql-template.js',
             'test/savepoints.js',
+            'test/pipelined-fetch.js',
             'test/transaction-options.js',
             'test/pool-recycling.js',
             'test/pool-cluster.js',
