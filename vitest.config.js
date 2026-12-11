@@ -51,6 +51,7 @@ module.exports = defineConfig({
             'test/codepages.js',
             'test/timezone.js',
             'test/timezone-integration.js',
+            'test/temporal-params.js',
             'test/decfloat.js',
             'test/decfloat-live.js',
             'test/mock-server.js',

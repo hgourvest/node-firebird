@@ -967,6 +967,43 @@ keeping `Date` objects for the rest. Binding wall-clock strings back to `DATE`,
 the Modified Julian Day and 100-microsecond ticks directly without passing
 through `new Date()`.
 
+### Temporal parameters
+
+`Temporal` values (a global in Node 26, or a polyfill on older Node) can be
+passed as query parameters on every backend, in `executeBatch` too:
+
+| Value | `DATE` / `TIME` / `TIMESTAMP` | `... WITH TIME ZONE` (Firebird 4+) |
+| --- | --- | --- |
+| `Temporal.PlainDate` | its date (midnight for a `TIMESTAMP`) | that date, in the session time zone |
+| `Temporal.PlainTime` | its time (`TIME` only) | that time, in the session time zone |
+| `Temporal.PlainDateTime` | its date and time | that wall time, in the session time zone |
+| `Temporal.ZonedDateTime` | its wall-clock date and time | the instant, in its own time zone |
+| `Temporal.Instant` | the local wall clock, as for a `Date` | the instant, in UTC |
+
+```js
+await db.queryAsync('INSERT INTO EVENTS (DAY, STARTS_AT, AT) VALUES (?, ?, ?)', [
+    Temporal.PlainDate.from('2024-06-30'),
+    Temporal.PlainDateTime.from('2024-06-30T09:15:00.1234'),
+    Temporal.ZonedDateTime.from('2024-06-30T09:15:00[Europe/Bucharest]'),
+]);
+```
+
+- Values keep Firebird's full precision of 100 µs on the wire and WASM
+  backends. Smaller fractions are truncated. The native backend binds with
+  millisecond precision.
+- A `PlainTime` is refused for a `DATE` or `TIMESTAMP` parameter, and a
+  `PlainDate` for a `TIME` parameter. Both throw a `TypeError`, and the
+  connection stays usable.
+- `executeBatch` sends binary messages, so a `WITH TIME ZONE` column there
+  needs a `ZonedDateTime` or an `Instant`. The value is stored in UTC.
+- The native backend needs a `ZonedDateTime` or an `Instant` for a
+  `WITH TIME ZONE` parameter, for the same reason.
+- Any other column type receives the value's ISO text, and `db.escape()`
+  writes a Firebird literal.
+
+Results are still returned as `Date` objects, or as strings with
+`dateStrings`.
+
 ### Custom type parsers (typeCast)
 
 The `typeCast` connection option lets you override how column values are

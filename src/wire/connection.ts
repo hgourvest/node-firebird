@@ -15,6 +15,7 @@ import Statement from './statement';
 import Transaction from './transaction';
 import { buildSchemaSearchPath, hasMessage, lookupMessages, noop, parseDate } from '../utils';
 import { bindNamedParams, isNamedParamsObject } from '../named-params';
+import { isTemporalObject, temporalKind, temporalText, checkTemporalTarget, utcParts, wallFields, type TemporalKind, type TemporalTarget } from '../temporal';
 import Socket from './socket';
 import {
     hasTransactionSubscribers,
@@ -2389,7 +2390,7 @@ class Connection {
                 value = params[i];
                 meta = input[i];
 
-                if (statement.connection.options && statement.connection.options.jsonAsObject && value !== null && value !== undefined && typeof value === 'object' && !(value instanceof Date) && !(value instanceof Buffer)) {
+                if (statement.connection.options && statement.connection.options.jsonAsObject && value !== null && value !== undefined && typeof value === 'object' && !(value instanceof Date) && !(value instanceof Buffer) && !isTemporalObject(value)) {
                     if (typeof (value as { pipe?: unknown }).pipe !== 'function') {
                         value = JSON.stringify(value);
                     }
@@ -2442,6 +2443,11 @@ class Connection {
                     }
                     return false;
                 } else {
+                    var tkind = meta.type === Const.SQL_BLOB ? null : temporalKind(value);
+                    if (tkind) {
+                        ret[i] = temporalParam(self.options, value, tkind, meta.type);
+                        return false;
+                    }
                     switch (meta.type) {
                         case Const.SQL_BLOB:
                             return true;
@@ -4623,6 +4629,54 @@ function validateBatchFixedPointRows(input: Xsql.SQLVarBase[], rows: unknown[][]
     }
 }
 
+/** The Temporal target family of a described parameter type. */
+function temporalTarget(type: number): TemporalTarget {
+    switch (type) {
+        case Const.SQL_TYPE_DATE: return 'DATE';
+        case Const.SQL_TYPE_TIME: return 'TIME';
+        case Const.SQL_TIMESTAMP: return 'TIMESTAMP';
+        case Const.SQL_TIME_TZ:
+        case Const.SQL_TIME_TZ_EX: return 'TIME_TZ';
+        case Const.SQL_TIMESTAMP_TZ:
+        case Const.SQL_TIMESTAMP_TZ_EX: return 'TIMESTAMP_TZ';
+        default: return 'OTHER';
+    }
+}
+
+/** Firebird { date, time } wall-clock parts of a Temporal value. */
+function temporalWallParts(value: any, kind: TemporalKind): { date: number; time: number } {
+    var f = wallFields(value, kind);
+    return {
+        date: f.year !== undefined ? Xsql.encodeFirebirdDate(f.year, f.month!, f.day!) : 40587,
+        time: f.hour !== undefined ? ((f.hour * 3600 + f.minute! * 60 + f.second!) * 10000 + f.ticks!) : 0,
+    };
+}
+
+/**
+ * Encode a Temporal parameter (see src/temporal.ts for what each value means
+ * for each type). Wall-clock values and instants are sent in binary, exact to
+ * 100 µs; a ZonedDateTime (its zone) or a plain value (the session zone)
+ * for a WITH TIME ZONE type is sent as text for the server to resolve.
+ */
+function temporalParam(options: InternalOptions, value: any, kind: TemporalKind, type: number): any {
+    var target = temporalTarget(type);
+    checkTemporalTarget(kind, target);
+    switch (target) {
+        case 'DATE':
+        case 'TIME':
+        case 'TIMESTAMP':
+            return new Xsql.SQLParamDate(temporalWallParts(value, kind));
+        case 'TIME_TZ':
+            if (kind === 'Instant') return new Xsql.SQLParamTimeTz(utcParts(value));
+            return textParam(options, temporalText(value, kind, target));
+        case 'TIMESTAMP_TZ':
+            if (kind === 'Instant') return new Xsql.SQLParamTimeStampTz(utcParts(value));
+            return textParam(options, temporalText(value, kind, target));
+        default:
+            return textParam(options, temporalText(value, kind, target));
+    }
+}
+
 /**
  * Batch support: the engine requires every batch message to use EXACTLY the
  * statement's described input format (unlike op_execute, where the client
@@ -4642,6 +4696,7 @@ function buildBatchEncoders(input: Xsql.SQLVarBase[], options: InternalOptions) 
     var toText = function(v: unknown): string {
         if (typeof v === 'string') return v;
         if (v instanceof Date) return v.toString();
+        if (isTemporalObject(v)) return String(v);
         if (typeof v === 'object' && v !== null && !Buffer.isBuffer(v)) return jsonAsObject ? JSON.stringify(v) : v.toString();
         return String(v);
     };
@@ -4653,11 +4708,28 @@ function buildBatchEncoders(input: Xsql.SQLVarBase[], options: InternalOptions) 
         }
         return b;
     };
-    var toDateParts = function(v: unknown): { date: number; time: number } {
+    var toDateParts = function(v: unknown, target: TemporalTarget): { date: number; time: number } {
+        var kind = temporalKind(v);
+        if (kind) {
+            checkTemporalTarget(kind, target);
+            return temporalWallParts(v, kind);
+        }
         if (v instanceof Date || typeof v === 'string' || typeof v === 'number') {
             return Xsql.parseDateTimeParts(v);
         }
         return Xsql.parseDateTimeParts(String(v));
+    };
+    // a batch message is binary: a WITH TIME ZONE value must be an instant
+    // (it is sent in UTC), since the session time zone is the server's
+    var toUtcTzParts = function(v: unknown, target: TemporalTarget): { date: number; time: number } {
+        var kind = temporalKind(v);
+        if (kind) {
+            checkTemporalTarget(kind, target);
+            if (kind === 'Instant' || kind === 'ZonedDateTime') return utcParts(v);
+            throw new TypeError('Temporal.' + kind + ' cannot be sent as a ' + target.replace('_TZ', ' WITH TIME ZONE') +
+                ' batch parameter: use a ZonedDateTime or an Instant');
+        }
+        return Xsql.encodeUtcDateTimeParts(toUtcTzDate(v));
     };
     var toUtcTzDate = function(v: unknown): Date {
         if (v instanceof Date) return v;
@@ -4773,7 +4845,7 @@ function buildBatchEncoders(input: Xsql.SQLVarBase[], options: InternalOptions) 
 
             case Const.SQL_TIMESTAMP:
                 encoders.push(function(msg: XdrWriter, v: unknown) {
-                    var parts = toDateParts(v);
+                    var parts = toDateParts(v, 'TIMESTAMP');
                     msg.addInt(parts.date);
                     msg.addUInt(parts.time);
                 });
@@ -4782,21 +4854,21 @@ function buildBatchEncoders(input: Xsql.SQLVarBase[], options: InternalOptions) 
 
             case Const.SQL_TYPE_DATE:
                 encoders.push(function(msg: XdrWriter, v: unknown) {
-                    msg.addInt(toDateParts(v).date);
+                    msg.addInt(toDateParts(v, 'DATE').date);
                 });
                 align(4); offset += 4;
                 break;
 
             case Const.SQL_TYPE_TIME:
                 encoders.push(function(msg: XdrWriter, v: unknown) {
-                    msg.addUInt(toDateParts(v).time);
+                    msg.addUInt(toDateParts(v, 'TIME').time);
                 });
                 align(4); offset += 4;
                 break;
 
             case Const.SQL_TIMESTAMP_TZ:
                 encoders.push(function(msg: XdrWriter, v: unknown) {
-                    var parts = Xsql.encodeUtcDateTimeParts(toUtcTzDate(v));
+                    var parts = toUtcTzParts(v, 'TIMESTAMP_TZ');
                     msg.addInt(parts.date);
                     msg.addUInt(parts.time);
                     msg.addInt(Xsql.UTC_TIME_ZONE_WIRE);
@@ -4806,7 +4878,7 @@ function buildBatchEncoders(input: Xsql.SQLVarBase[], options: InternalOptions) 
 
             case Const.SQL_TIMESTAMP_TZ_EX:
                 encoders.push(function(msg: XdrWriter, v: unknown) {
-                    var parts = Xsql.encodeUtcDateTimeParts(toUtcTzDate(v));
+                    var parts = toUtcTzParts(v, 'TIMESTAMP_TZ');
                     msg.addInt(parts.date);
                     msg.addUInt(parts.time);
                     msg.addInt(Xsql.UTC_TIME_ZONE_WIRE);
@@ -4817,7 +4889,7 @@ function buildBatchEncoders(input: Xsql.SQLVarBase[], options: InternalOptions) 
 
             case Const.SQL_TIME_TZ:
                 encoders.push(function(msg: XdrWriter, v: unknown) {
-                    var parts = Xsql.encodeUtcDateTimeParts(toUtcTzDate(v));
+                    var parts = toUtcTzParts(v, 'TIME_TZ');
                     msg.addUInt(parts.time);
                     msg.addInt(Xsql.UTC_TIME_ZONE_WIRE);
                 });
@@ -4826,7 +4898,7 @@ function buildBatchEncoders(input: Xsql.SQLVarBase[], options: InternalOptions) 
 
             case Const.SQL_TIME_TZ_EX:
                 encoders.push(function(msg: XdrWriter, v: unknown) {
-                    var parts = Xsql.encodeUtcDateTimeParts(toUtcTzDate(v));
+                    var parts = toUtcTzParts(v, 'TIME_TZ');
                     msg.addUInt(parts.time);
                     msg.addInt(Xsql.UTC_TIME_ZONE_WIRE);
                     msg.addInt(0);

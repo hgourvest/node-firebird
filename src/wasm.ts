@@ -16,6 +16,7 @@ import { fromCallback, toError, type Callback, type SimpleCallback } from './cal
 import Const from './wire/const';
 import { buildSchemaSearchPath, escape, resetSessionByQuery, wireOnlyTransactionOptions } from './utils';
 import { parseNamedPlaceholders } from './named-params';
+import { temporalKind, temporalText, type TemporalTarget } from './temporal';
 import { makeSqlTag, type SqlTag } from './sql-template';
 import { resolveKeyTransform, setCell } from './wire/xsqlvar';
 import Pool from './pool';
@@ -384,6 +385,20 @@ function pad(n: number, width = 2): string {
 
 function isTimeZoneType(type: number | undefined): boolean {
     return type === SQL_TIMESTAMP_TZ || type === SQL_TIMESTAMP_TZ_EX || type === SQL_TIME_TZ || type === SQL_TIME_TZ_EX;
+}
+
+/** The Temporal target family of a described parameter type. */
+function temporalTarget(type: number | undefined): TemporalTarget {
+    switch (type) {
+        case SQL_TYPE_DATE: return 'DATE';
+        case SQL_TYPE_TIME: return 'TIME';
+        case SQL_TIMESTAMP: return 'TIMESTAMP';
+        case SQL_TIME_TZ:
+        case SQL_TIME_TZ_EX: return 'TIME_TZ';
+        case SQL_TIMESTAMP_TZ:
+        case SQL_TIMESTAMP_TZ_EX: return 'TIMESTAMP_TZ';
+        default: return 'OTHER';
+    }
 }
 
 function formatDateParam(d: Date, type: number | undefined): string {
@@ -1223,13 +1238,13 @@ export class WasmDatabase extends Events.EventEmitter {
         for (let i = 0; i < values.length; i++) {
             const v = values[i];
             if (v === undefined) values[i] = null;
-            else if (v instanceof Date) dates = true;
+            else if (v instanceof Date || temporalKind(v)) dates = true;
         }
         return { sql, values, dates };
     }
 
     /**
-     * Format Date parameters as Firebird literals. A DATE or TIME parameter
+     * Format Date and Temporal parameters as Firebird literals. A DATE or TIME parameter
      * rejects a full timestamp string, so the statement is described (once
      * per SQL text, cached) to learn each parameter's type.
      */
@@ -1238,6 +1253,10 @@ export class WasmDatabase extends Events.EventEmitter {
         for (const values of rows) {
             for (let i = 0; i < values.length; i++) {
                 if (values[i] instanceof Date) values[i] = formatDateParam(values[i], types[i]);
+                else {
+                    const kind = temporalKind(values[i]);
+                    if (kind) values[i] = temporalText(values[i], kind, temporalTarget(types[i]));
+                }
             }
         }
     }
