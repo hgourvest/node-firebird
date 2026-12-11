@@ -73,13 +73,7 @@ All items are done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#8-round-4-firebird-6-f
 
 ### E. Parity with pg 8.23, mysql2 3.26 and Postgres.js 4.3
 
-E1 (fewer round trips per query), E2 (skip the auth-plugin round trip), E3 (authentication hardening), E4 (session reset on release) and E5 (per-checkout pool leases) are done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#e-parity-with-pg-823-mysql2-326-and-postgresjs-43-completed-items).
-
-6. **Temporal support** (Postgres.js 4.2, `mysql2` 3.23)
-   - **Context:** Node 26 ships `Temporal` as a global.
-   - **Deliverables:**
-     - ~~Accept Temporal values as parameters~~: done in E6a, see [ROADMAP_DONE.md](ROADMAP_DONE.md#e-parity-with-pg-823-mysql2-326-and-postgresjs-43-completed-items).
-     - Add an opt-in result mode that returns Temporal values. A `ZonedDateTime` for the `WITH TIME ZONE` types needs Firebird's zone-ID-to-name table: the wire protocol sends only the numeric ID, which the driver currently discards.
+E1 (fewer round trips per query), E2 (skip the auth-plugin round trip), E3 (authentication hardening), E4 (session reset on release), E5 (per-checkout pool leases) and E6 (Temporal support) are done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#e-parity-with-pg-823-mysql2-326-and-postgresjs-43-completed-items).
 
 7. **Credentials as functions** (`pg` 8.19, Postgres.js 4.0)
    - **Deliverable:** `password` (and `user`) may be a sync or async function, called for each new connection, for rotating credentials.

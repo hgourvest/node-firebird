@@ -432,6 +432,35 @@ for (const backend of BACKENDS) {
             assert.deepStrictEqual({ ...tz[0] }, { Z: '2024-03-10 12:34:56.7890 Europe/Bucharest', I: '2024-03-10 10:34:56.7890 UTC' });
         });
 
+        test('temporal option returns Temporal results', async (ctx) => {
+            const T = globalThis.Temporal;
+            if (!T) return ctx.skip();
+            const [r] = await db.queryAsync("SELECT DATE '2024-02-29' AS D, TIME '13:14:15.678' AS T, " +
+                "TIMESTAMP '2024-02-29 13:14:15.678' AS TS, CAST(NULL AS DATE) AS N FROM RDB$DATABASE", [], { temporal: true });
+            assert.ok(r.D instanceof T.PlainDate && r.D.equals(T.PlainDate.from('2024-02-29')));
+            assert.ok(r.T instanceof T.PlainTime && r.T.equals(T.PlainTime.from('13:14:15.678')));
+            assert.ok(r.TS instanceof T.PlainDateTime && r.TS.equals(T.PlainDateTime.from('2024-02-29T13:14:15.678')));
+            assert.strictEqual(r.N, null);
+            const [plain] = await db.queryAsync("SELECT DATE '2024-02-29' AS D FROM RDB$DATABASE");
+            assert.ok(plain.D instanceof Date);
+
+            const hasTz = await db.queryAsync("SELECT CAST('12:00:00 UTC' AS TIME WITH TIME ZONE) AS X FROM RDB$DATABASE")
+                .then(() => true, () => false);
+            if (!hasTz) return;
+            const [z] = await db.queryAsync("SELECT TIMESTAMP '2024-07-01 12:00:00.5 Europe/Bucharest' AS Z, " +
+                "TIMESTAMP '2024-07-01 12:00:00 +05:30' AS O, TIME '23:30:00 -03:00' AS TT FROM RDB$DATABASE", [], { temporal: true });
+            assert.ok(z.Z instanceof T.ZonedDateTime);
+            // the wall clock in the value's zone, at the instant the Date results give
+            // (an engine without time zone data, as firebird-wasm may be, reads regions as UTC)
+            assert.strictEqual(z.Z.toPlainDateTime().toString(), '2024-07-01T12:00:00.5');
+            assert.ok(['Europe/Bucharest', 'UTC'].includes(z.Z.timeZoneId), z.Z.timeZoneId);
+            const [d] = await db.queryAsync("SELECT TIMESTAMP '2024-07-01 12:00:00.5 Europe/Bucharest' AS Z FROM RDB$DATABASE");
+            // (the native backend gives { date, timeZone, offset } by default)
+            assert.strictEqual(z.Z.epochMilliseconds, (d.Z instanceof Date ? d.Z : d.Z.date).getTime());
+            assert.strictEqual(z.O.toString(), '2024-07-01T12:00:00+05:30[+05:30]');
+            assert.strictEqual(z.TT, '23:30:00.0000 -03:00');
+        });
+
         test('pool hands out working connections', async () => {
             const pool = Firebird.pool(2, options);
             try {

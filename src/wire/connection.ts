@@ -15,7 +15,7 @@ import Statement from './statement';
 import Transaction from './transaction';
 import { buildSchemaSearchPath, hasMessage, lookupMessages, noop, parseDate } from '../utils';
 import { bindNamedParams, isNamedParamsObject } from '../named-params';
-import { isTemporalObject, temporalKind, temporalText, checkTemporalTarget, utcParts, wallFields, type TemporalKind, type TemporalTarget } from '../temporal';
+import { isTemporalObject, temporalKind, temporalText, checkTemporalTarget, utcParts, wallFields, temporalUnavailable, type TemporalKind, type TemporalTarget } from '../temporal';
 import Socket from './socket';
 import {
     hasTransactionSubscribers,
@@ -2277,13 +2277,20 @@ class Connection {
         if (this._isClosed)
             return this.throwClosed(callback);
     
-        // for auto detach
-        this._pending.push('executeStatement');
-    
         if (typeof params === 'function') {
             callback = params as QueueCallback;
             params = undefined;
         }
+
+        // checked before any row is read: a decoder must not throw mid-packet
+        const temporalError = temporalUnavailable(custom && custom.temporal !== undefined ? custom : this.options);
+        if (temporalError) {
+            if (callback) callback(temporalError);
+            return;
+        }
+    
+        // for auto detach
+        this._pending.push('executeStatement');
     
         var self = this;
     
@@ -3581,8 +3588,10 @@ function decodeResponse(
                 const ftables = data.ftables;
                 const lowerV13 = statement.connection.accept.protocolVersion <  Const.PROTOCOL_VERSION13;
                 const nullBitsLen = (output.length + 7) >>> 3;
-                const decodeOptions = custom.dateStrings !== undefined
-                    ? Object.assign({}, cnx.options, { dateStrings: custom.dateStrings })
+                const decodeOptions = custom.dateStrings !== undefined || custom.temporal !== undefined
+                    ? Object.assign({}, cnx.options,
+                        custom.dateStrings !== undefined ? { dateStrings: custom.dateStrings } : null,
+                        custom.temporal !== undefined ? { temporal: custom.temporal } : null)
                     : cnx.options;
 
                 // Park the decode at `at` and report an incomplete packet. The

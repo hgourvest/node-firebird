@@ -233,6 +233,11 @@ export type QueryOptions = {
      */
     dateStrings?: boolean | DateStringType[];
     /**
+     * Per-query override of the `temporal` connection option: `true` returns
+     * temporal columns as Temporal objects, `false` as `Date`s.
+     */
+    temporal?: boolean;
+    /**
      * Deliver a full result object `{ rows, fields, affectedRows,
      * recordCounts, warnings }` instead of the bare rows (callback and
      * promise APIs). For DML, `affectedRows` is what the server actually
@@ -565,6 +570,17 @@ export interface Options {
      * types. Overridable per query. Default `false`.
      */
     dateStrings?: boolean | DateStringType[];
+    /**
+     * Return temporal columns as Temporal objects (Node.js 26, or a polyfill
+     * installed as `globalThis.Temporal`): `DATE` as `Temporal.PlainDate`,
+     * `TIME` as `PlainTime`, `TIMESTAMP` as `PlainDateTime`, all exact to
+     * 100 microseconds, and `TIMESTAMP WITH TIME ZONE` as a `ZonedDateTime`
+     * in the value's own zone. Temporal has no zoned time of day, so
+     * `TIME WITH TIME ZONE` comes back as Firebird writes it
+     * (`'12:34:56.7890 Europe/Bucharest'`). A type listed in `dateStrings`
+     * stays a string. Overridable per query. Default `false`.
+     */
+    temporal?: boolean;
     wireCompression?: boolean;
     /**
      * Enable named placeholders: SQL may use `:name` markers and params may

@@ -6,6 +6,8 @@ import type { XdrReader, XdrWriter, BlrWriter } from './serialize';
 import type { DateStringType, NumericMode, RecordCounts } from '../types';
 import { parseDate } from '../utils';
 import type { Quad } from './wire-types';
+import { wantsTemporal, toPlainDate, toPlainTime, toPlainDateTime, toZonedDateTime, partsToEpochNs, zonedTimeText } from '../temporal';
+import { zoneIdName, offsetText } from '../time-zones';
 
 /***************************************
  *
@@ -130,6 +132,7 @@ export interface TextEncodingOptions {
     encoding?: string;
     numericMode?: NumericMode;
     dateStrings?: boolean | ReadonlyArray<DateStringType | string>;
+    temporal?: boolean;
     __textState?: TextState;
 }
 
@@ -918,6 +921,10 @@ export class SQLVarDate extends SQLVarBase {
             if (shouldReturnDateString('DATE', options)) {
                 return formatFirebirdDate(ret);
             }
+            if (wantsTemporal(options)) {
+                const p = decodeFirebirdDate(ret);
+                return toPlainDate(p.year, p.month, p.day);
+            }
             var d = new Date(0);
             d.setMilliseconds((ret - DateOffset) * TimeCoeff + d.getTimezoneOffset() * MsPerMinute);
             return d;
@@ -940,6 +947,10 @@ export class SQLVarTime extends SQLVarBase {
         if (!lowerV13 || !data.readInt()) {
             if (shouldReturnDateString('TIME', options)) {
                 return formatFirebirdTime(ret);
+            }
+            if (wantsTemporal(options)) {
+                const t = decodeFirebirdTime(ret);
+                return toPlainTime(t.hours, t.minutes, t.seconds, t.fractions);
             }
             var d = new Date(0);
             d.setMilliseconds(Math.floor(ret / 10) + d.getTimezoneOffset() * MsPerMinute);
@@ -964,6 +975,11 @@ export class SQLVarTimeStamp extends SQLVarBase {
             if (shouldReturnDateString('TIMESTAMP', options)) {
                 return formatFirebirdTimeStamp(date, time);
             }
+            if (wantsTemporal(options)) {
+                const p = decodeFirebirdDate(date);
+                const t = decodeFirebirdTime(time);
+                return toPlainDateTime(p.year, p.month, p.day, t.hours, t.minutes, t.seconds, t.fractions);
+            }
             var d = new Date(0);
             d.setMilliseconds((date - DateOffset) * TimeCoeff + Math.floor(time / 10) + d.getTimezoneOffset() * MsPerMinute);
             return d;
@@ -980,11 +996,14 @@ export class SQLVarTimeStamp extends SQLVarBase {
 //------------------------------------------------------
 
 export class SQLVarTimeTz extends SQLVarBase {
-    decode(data: XdrReader, lowerV13: boolean) {
+    decode(data: XdrReader, lowerV13: boolean, options?: TextEncodingOptions) {
         var time = data.readUInt();
-        data.readInt(); // skip timezone info
+        var zone = data.readInt() & 0xffff; // an unsigned 16-bit ID, sent sign-extended
 
         if (!lowerV13 || !data.readInt()) {
+            if (wantsTemporal(options)) {
+                return zonedTimeText(time, zoneIdName(zone) || 'UTC');
+            }
             // The wire value is already a UTC instant. Construct from epoch milliseconds:
             // Date's constructor is UTC-based, whereas setMilliseconds() is a *local-time*
             // setter, so rolling forward from new Date(0) across a DST boundary shifts the
@@ -1002,12 +1021,16 @@ export class SQLVarTimeTz extends SQLVarBase {
 //------------------------------------------------------
 
 export class SQLVarTimeTzEx extends SQLVarTimeTz {
-    decode(data: XdrReader, lowerV13: boolean) {
+    decode(data: XdrReader, lowerV13: boolean, options?: TextEncodingOptions) {
         var time = data.readUInt();
-        data.readInt(); // skip timezone info
-        data.readInt(); // skip ext_offset
+        var zone = data.readInt() & 0xffff; // an unsigned 16-bit ID, sent sign-extended
+        var offset = data.readInt(); // ext_offset: the zone's offset in minutes
 
         if (!lowerV13 || !data.readInt()) {
+            if (wantsTemporal(options)) {
+                const name = zoneIdName(zone);
+                return zonedTimeText(time, name || offsetText(offset), offset);
+            }
             // The wire value is already a UTC instant. Construct from epoch milliseconds:
             // Date's constructor is UTC-based, whereas setMilliseconds() is a *local-time*
             // setter, so rolling forward from new Date(0) across a DST boundary shifts the
@@ -1025,12 +1048,15 @@ export class SQLVarTimeTzEx extends SQLVarTimeTz {
 //------------------------------------------------------
 
 export class SQLVarTimeStampTz extends SQLVarBase {
-    decode(data: XdrReader, lowerV13: boolean) {
+    decode(data: XdrReader, lowerV13: boolean, options?: TextEncodingOptions) {
         var date = data.readInt();
         var time = data.readUInt();
-        data.readInt(); // skip timezone info
+        var zone = data.readInt() & 0xffff; // an unsigned 16-bit ID, sent sign-extended
 
         if (!lowerV13 || !data.readInt()) {
+            if (wantsTemporal(options)) {
+                return toZonedDateTime(partsToEpochNs(date, time), zoneIdName(zone));
+            }
             // The wire value is already a UTC instant. Construct from epoch milliseconds:
             // Date's constructor is UTC-based, whereas setMilliseconds() is a *local-time*
             // setter, so rolling forward from new Date(0) across a DST boundary shifts the
@@ -1049,13 +1075,16 @@ export class SQLVarTimeStampTz extends SQLVarBase {
 //------------------------------------------------------
 
 export class SQLVarTimeStampTzEx extends SQLVarTimeStampTz {
-    decode(data: XdrReader, lowerV13: boolean) {
+    decode(data: XdrReader, lowerV13: boolean, options?: TextEncodingOptions) {
         var date = data.readInt();
         var time = data.readUInt();
-        data.readInt(); // skip timezone info
-        data.readInt(); // skip ext_offset
+        var zone = data.readInt() & 0xffff; // an unsigned 16-bit ID, sent sign-extended
+        var offset = data.readInt(); // ext_offset: the zone's offset in minutes
 
         if (!lowerV13 || !data.readInt()) {
+            if (wantsTemporal(options)) {
+                return toZonedDateTime(partsToEpochNs(date, time), zoneIdName(zone), offset);
+            }
             // The wire value is already a UTC instant. Construct from epoch milliseconds:
             // Date's constructor is UTC-based, whereas setMilliseconds() is a *local-time*
             // setter, so rolling forward from new Date(0) across a DST boundary shifts the
