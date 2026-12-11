@@ -117,7 +117,10 @@ export type BatchCb = Callback<BatchResult> | ((err: any, result: BatchResult) =
  * Connection options as the wire core sees them: the public Options plus
  * internal flags set by the driver itself.
  */
-export type InternalOptions = Options & {
+export type InternalOptions = Omit<Options, 'user' | 'password'> & {
+    /** resolved by the entry points (src/credentials.ts): never a function here */
+    user?: string;
+    password?: string;
     /** set by the pool so detach() returns the connection instead */
     isPool?: boolean;
     /** override path of the firebird.msg error-message file */

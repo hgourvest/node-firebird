@@ -6,6 +6,8 @@ import PoolCluster from './pool-cluster';
 import type { PoolClusterOptions } from './pool-cluster';
 import { escape as escapeValue } from './utils';
 import { parseConnectionUri, parseConnectionString, normalizeOptions } from './uri';
+import { hasCredentialFunctions, resolveCredentials } from './credentials';
+import type { InternalOptions } from './wire/wire-types';
 import {
     native,
     hasNativeDriver,
@@ -254,6 +256,16 @@ export function attach(options: Options | string, callback: DatabaseCallback): v
 export function attach(options: SvcMgrOptions, callback: ServiceManagerCallback): void;
 export function attach(options: any, callback: any): void {
     options = normalizeOptions(options);
+    if (hasCredentialFunctions(options)) {
+        resolveCredentials(options, function(err: any, resolved: any) {
+            if (err) {
+                (callback as any)(err);
+                return;
+            }
+            attach(resolved, callback as any);
+        });
+        return;
+    }
     if (options.wasm && !options.manager) {
         attachWasm(options, callback);
         return;
@@ -289,6 +301,16 @@ export function attach(options: any, callback: any): void {
 
 export function drop(options: Options | string, callback: SimpleCallback): void {
     options = normalizeOptions(options);
+    if (hasCredentialFunctions(options)) {
+        resolveCredentials(options, function(err: any, resolved: any) {
+            if (err) {
+                (callback as any)(err);
+                return;
+            }
+            drop(resolved, callback as any);
+        });
+        return;
+    }
     if ((options as any).wasm) {
         dropWasm(options, callback);
         return;
@@ -309,6 +331,16 @@ export function drop(options: Options | string, callback: SimpleCallback): void 
 
 export function create(options: Options | string, callback: DatabaseCallback): void {
     options = normalizeOptions(options);
+    if (hasCredentialFunctions(options)) {
+        resolveCredentials(options, function(err: any, resolved: any) {
+            if (err) {
+                (callback as any)(err);
+                return;
+            }
+            create(resolved, callback as any);
+        });
+        return;
+    }
     if ((options as any).wasm) {
         createWasm(options, callback);
         return;
@@ -329,20 +361,30 @@ export function create(options: Options | string, callback: DatabaseCallback): v
         }
 
         var done = closeOnError(cnx, callback);
-        cnx.connect(options, function(err: any) {
+        cnx.connect(options as InternalOptions, function(err: any) {
             if (err) {
                 if (self.db) self.db.emit('error', err);
                 doError(err, done);
                 return;
             }
 
-            cnx.createDatabase(options, done);
+            cnx.createDatabase(options as InternalOptions, done);
         });
-    }, options);
+    }, options as InternalOptions);
 }
 
 export function attachOrCreate(options: Options | string, callback: DatabaseCallback): void {
     options = normalizeOptions(options);
+    if (hasCredentialFunctions(options)) {
+        resolveCredentials(options, function(err: any, resolved: any) {
+            if (err) {
+                (callback as any)(err);
+                return;
+            }
+            attachOrCreate(resolved, callback as any);
+        });
+        return;
+    }
     if ((options as any).wasm) {
         attachOrCreateWasm(options, callback);
         return;
@@ -367,14 +409,14 @@ export function attachOrCreate(options: Options | string, callback: DatabaseCall
         // A refused attach is expected here and followed by op_create on the
         // same connection, so only the connect and create steps close it.
         var done = closeOnError(cnx, callback);
-        cnx.connect(options, function(err: any) {
+        cnx.connect(options as InternalOptions, function(err: any) {
 
             if (err) {
                 doError(err, done);
                 return;
             }
 
-            cnx.attach(options, function(err: any, ret: any) {
+            cnx.attach(options as InternalOptions, function(err: any, ret: any) {
 
                 if (!err) {
                     if (self.db)
@@ -394,11 +436,11 @@ export function attachOrCreate(options: Options | string, callback: DatabaseCall
                     return;
                 }
 
-                cnx.createDatabase(options, done);
+                cnx.createDatabase(options as InternalOptions, done);
             });
         });
 
-    }, options);
+    }, options as InternalOptions);
 }
 
 // Pooling

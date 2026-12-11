@@ -15,6 +15,7 @@ import Statement from './statement';
 import Transaction from './transaction';
 import { buildSchemaSearchPath, hasMessage, lookupMessages, noop, parseDate } from '../utils';
 import { bindNamedParams, isNamedParamsObject } from '../named-params';
+import { resolveCredentials } from '../credentials';
 import { isTemporalObject, temporalKind, temporalText, checkTemporalTarget, utcParts, wallFields, temporalUnavailable, type TemporalKind, type TemporalTarget } from '../temporal';
 import Socket from './socket';
 import {
@@ -612,34 +613,40 @@ class Connection {
             }
 
             self._retry_connection_id = setTimeout(function() {
-                self._socket.removeAllListeners();
-                // transiently null while the replacement Connection is built
-                // (restored by the Object.assign(self, ctx) below)
-                self._socket = null!;
-
-                var ctx = new Connection(host, port, function(_err?: Error | null) {
-                    ctx.connect(self.options, function(err?: Error | null) {
-
-                        if (err) {
-                            self._emitError(err);
-                            return;
-                        }
-
-                        ctx.attach(self.options, function(err?: Error | null) {
+                // credential functions are called again: they may have rotated
+                resolveCredentials(self.options, function(credErr, options) {
+                    if (credErr || !options) {
+                        self._emitError(credErr!);
+                        return;
+                    }
+                    self._socket.removeAllListeners();
+                    // transiently null while the replacement Connection is built
+                    // (restored by the Object.assign(self, ctx) below)
+                    self._socket = null!;
+                    var ctx = new Connection(host, port, function(_err?: Error | null) {
+                        ctx.connect(options, function(err?: Error | null) {
 
                             if (err) {
                                 self._emitError(err);
                                 return;
                             }
 
-                            self.db.emit('reconnect');
+                            ctx.attach(options, function(err?: Error | null) {
 
-                        }, self.db);
-                    });
+                                if (err) {
+                                    self._emitError(err);
+                                    return;
+                                }
 
-                    Object.assign(self, ctx);
+                                self.db.emit('reconnect');
 
-                }, self.options, self.db);
+                            }, self.db);
+                        });
+
+                        Object.assign(self, ctx);
+
+                    }, options, self.db);
+                }, true);
             }, self._retry_connection_interval);
 
         });

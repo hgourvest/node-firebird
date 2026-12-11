@@ -8,6 +8,7 @@ import { escape, resetSessionByQuery, wireOnlyTransactionOptions } from './utils
 import { parseNamedPlaceholders } from './named-params';
 import { checkTemporalTarget, temporalKind, wallDate, wantsTemporal, requireTemporal, toPlainDate, toPlainTime, toPlainDateTime, toZonedDateTime, zonedTimeText, type TemporalKind, type TemporalTarget } from './temporal';
 import { offsetText } from './time-zones';
+import { hasCredentialFunctions, resolveCredentials } from './credentials';
 import { makeSqlTag, type SqlTag } from './sql-template';
 import { resolveKeyTransform, setCell } from './wire/xsqlvar';
 import Pool from './pool';
@@ -1355,6 +1356,10 @@ export class NativeDatabase extends Events.EventEmitter {
 }
 
 export function attachNative(options: Options | string, callback: DatabaseCallback): void {
+    if (hasCredentialFunctions(options)) {
+        resolveCredentials(options, (err, resolved) => (err ? callback(err, undefined as any) : attachNative(resolved!, callback)));
+        return;
+    }
     try {
         const opts: any = normalizeOptions(options);
         const client = getNativeClient(opts.nativeLibrary);
@@ -1377,6 +1382,10 @@ export function attachNative(options: Options | string, callback: DatabaseCallba
 }
 
 export function createNative(options: Options | string, callback: DatabaseCallback): void {
+    if (hasCredentialFunctions(options)) {
+        resolveCredentials(options, (err, resolved) => (err ? callback(err, undefined as any) : createNative(resolved!, callback)));
+        return;
+    }
     try {
         const opts: any = normalizeOptions(options);
         const client = getNativeClient(opts.nativeLibrary);
@@ -1399,6 +1408,10 @@ export function createNative(options: Options | string, callback: DatabaseCallba
 }
 
 export function attachOrCreateNative(options: Options | string, callback: DatabaseCallback): void {
+    if (hasCredentialFunctions(options)) {
+        resolveCredentials(options, (err, resolved) => (err ? callback(err, undefined as any) : attachOrCreateNative(resolved!, callback)));
+        return;
+    }
     attachNative(options, (err, db) => {
         if (!err && db) {
             callback(null as any, db);

@@ -194,8 +194,8 @@ options.eventHost = undefined; // optional; override the server-advertised host 
 options.eventBaseline = false; // optional; emit the first event counter snapshot as 'baseline' instead of 'post_event'
 options.port = 3050;
 options.database = 'database.fdb';
-options.user = 'SYSDBA';
-options.password = 'masterkey';
+options.user = 'SYSDBA'; // or a function, sync or async (see Rotating credentials)
+options.password = 'masterkey'; // or a function, sync or async (see Rotating credentials)
 options.lowercase_keys = false; // set to true to lowercase keys
 options.role = null; // default
 options.pageSize = 4096; // default when creating database
@@ -234,6 +234,24 @@ options.temporal = false; // true returns DATE / TIME / TIMESTAMP as Temporal.Pl
 options.typeCast = undefined; // optional; custom type parser called for every result column value (see Custom type parsers)
 options.statementCacheSize = 0; // optional; per-connection LRU cache of prepared statements, 0 = disabled (see Prepared-statement cache)
 ```
+
+### Rotating credentials
+
+`user` and `password` may be functions, sync or async. The driver calls them for each new connection: every attach, every connection a pool opens, and every automatic reconnect. A pool then picks up a rotated password without being rebuilt:
+
+```js
+const pool = Firebird.pool(10, {
+    host: 'db.internal',
+    database: '/data/app.fdb',
+    user: 'APP',
+    password: async () => (await secrets.get('firebird/app')).password,
+});
+```
+
+- A connection reused from the pool's idle list doesn't call them again.
+- If a function throws or rejects, the attach (or the pool checkout) fails with that error. A result that is not a string fails with a `TypeError`.
+- The options object you pass keeps its functions; the driver works on a copy.
+- This works on the wire, native and WASM backends.
 
 ### Connection URI strings
 
