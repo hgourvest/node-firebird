@@ -78,8 +78,8 @@ E1 (fewer round trips per query), E2 (skip the auth-plugin round trip), E3 (auth
 6. **Temporal support** (Postgres.js 4.2, `mysql2` 3.23)
    - **Context:** Node 26 ships `Temporal` as a global.
    - **Deliverables:**
-     - Accept `Temporal.PlainDate` / `PlainTime` / `PlainDateTime` / `Instant` / `ZonedDateTime` as parameters for the matching Firebird types (`TIME` / `TIMESTAMP WITH TIME ZONE` included).
-     - Add an opt-in result mode that returns Temporal values.
+     - ~~Accept Temporal values as parameters~~: done in E6a, see [ROADMAP_DONE.md](ROADMAP_DONE.md#e-parity-with-pg-823-mysql2-326-and-postgresjs-43-completed-items).
+     - Add an opt-in result mode that returns Temporal values. A `ZonedDateTime` for the `WITH TIME ZONE` types needs Firebird's zone-ID-to-name table: the wire protocol sends only the numeric ID, which the driver currently discards.
 
 7. **Credentials as functions** (`pg` 8.19, Postgres.js 4.0)
    - **Deliverable:** `password` (and `user`) may be a sync or async function, called for each new connection, for rotating credentials.

@@ -1,4 +1,5 @@
 import messagesJson from './firebird.msg.json';
+import { temporalKind, temporalText } from './temporal';
 import Const from './wire/const';
 import type { FbStatusItem } from './callback';
 
@@ -181,6 +182,15 @@ export const escape = function(value: any, protocolVersion?: number): string {
 
     if (value instanceof Date)
         return "'" + value.getFullYear() + '-' + (value.getMonth()+1).toString().padStart(2, '0') + '-' + value.getDate().toString().padStart(2, '0') + ' ' + value.getHours().toString().padStart(2, '0') + ':' + value.getMinutes().toString().padStart(2, '0') + ':' + value.getSeconds().toString().padStart(2, '0') + '.' + value.getMilliseconds().toString().padStart(3, '0') + "'";
+
+    const kind = temporalKind(value);
+    if (kind) {
+        // the zone is kept for an Instant (UTC) or ZonedDateTime; the literal
+        // converts to whatever type the context needs
+        const target = kind === 'Instant' || kind === 'ZonedDateTime' ? 'TIMESTAMP_TZ'
+            : kind === 'PlainDate' ? 'DATE' : kind === 'PlainTime' ? 'TIME' : 'TIMESTAMP';
+        return "'" + temporalText(value, kind, target) + "'";
+    }
 
     throw new Error('Escape supports only primitive values.');
 };

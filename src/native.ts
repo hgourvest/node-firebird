@@ -6,6 +6,7 @@ import { fromCallback, toError, type Callback, type SimpleCallback } from './cal
 import Const from './wire/const';
 import { escape, resetSessionByQuery, wireOnlyTransactionOptions } from './utils';
 import { parseNamedPlaceholders } from './named-params';
+import { checkTemporalTarget, temporalKind, wallDate, type TemporalKind, type TemporalTarget } from './temporal';
 import { makeSqlTag, type SqlTag } from './sql-template';
 import { resolveKeyTransform, setCell } from './wire/xsqlvar';
 import Pool from './pool';
@@ -252,6 +253,33 @@ function transformObjectRow(
     return out;
 }
 
+/**
+ * A Temporal parameter in the form node-firebird-driver binds: a local Date
+ * for DATE / TIME / TIMESTAMP (millisecond precision), { date, timeZone }
+ * for the WITH TIME ZONE types. Those are bound in binary, so they need an
+ * instant: a plain value would need the session time zone, which only the
+ * server knows.
+ */
+function nativeTemporal(value: any, kind: TemporalKind, type: number): any {
+    let target: TemporalTarget;
+    switch (type) {
+        case 570: target = 'DATE'; break;           // SQL_TYPE_DATE
+        case 560: target = 'TIME'; break;           // SQL_TYPE_TIME
+        case 510: target = 'TIMESTAMP'; break;      // SQL_TIMESTAMP
+        case 32756: case 32750: target = 'TIME_TZ'; break;      // SQL_TIME_TZ(_EX)
+        case 32754: case 32748: target = 'TIMESTAMP_TZ'; break; // SQL_TIMESTAMP_TZ(_EX)
+        default: return value.toString();
+    }
+    checkTemporalTarget(kind, target);
+    if (target === 'TIME_TZ' || target === 'TIMESTAMP_TZ') {
+        if (kind === 'Instant') return { date: new Date(value.epochMilliseconds), timeZone: 'UTC' };
+        if (kind === 'ZonedDateTime') return { date: new Date(value.epochMilliseconds), timeZone: value.timeZoneId };
+        throw new TypeError('Temporal.' + kind + ' cannot be sent as a ' + target.replace('_TZ', ' WITH TIME ZONE') +
+            ' parameter on the native backend: use a ZonedDateTime or an Instant');
+    }
+    return wallDate(value, kind);
+}
+
 export class NativeTransaction {
     db: NativeDatabase;
     nativeTx: any;
@@ -307,6 +335,11 @@ export class NativeTransaction {
                 continue;
             }
             const desc = inDescs && inDescs[i];
+            const kind = temporalKind(val);
+            if (kind) {
+                normalized[i] = nativeTemporal(val, kind, desc ? desc.type : 0);
+                continue;
+            }
             const isBlobParam = desc && desc.type === 520; /* SQL_BLOB */
             if (isBlobParam) {
                 let buf: Buffer | null = null;

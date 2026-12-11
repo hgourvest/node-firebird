@@ -413,3 +413,15 @@ E5. **Per-checkout pool leases** ✅ Implemented (opt-in)
    - **Change:** with the new pool option `leases: true`, `get()` (and `withConnection`, `getAsync` and `PoolCluster`) returns a lease for each checkout. The lease is a `Proxy` over the pooled Database, so the whole API and `instanceof` work unchanged. After its `detach()`, every method fails with `FIREBIRD_CONNECTION_RELEASED`: `*Async` methods and `withTransaction` reject, callback methods call back with the error, and other calls throw. A repeated `detach()` is a no-op, and `db.sql` is rebuilt per lease so a tag kept from it is refused too. Event-listener methods and `escape()` keep working. Pool events still carry the underlying Database.
    - **Not covered:** transactions, statements and streams already obtained through a lease are not wrapped. Releasing with a transaction still open is better handled with `resetOnRelease` (E4), which closes such a connection.
    - **Tests:** `test/pool-leases.js`, plus a cross-backend check in `test/api-backends.js` (wire, native, WASM).
+
+E6a. **Temporal parameters** ✅ Implemented
+   - **Problem:** Node 26 ships `Temporal`. A Temporal parameter for a date or time column failed, because `new Date(value)` throws on Temporal objects.
+   - **Change:** `PlainDate`, `PlainTime`, `PlainDateTime`, `ZonedDateTime` and `Instant` are accepted as parameters on the wire, native and WASM backends, and in `executeBatch`.
+     - For `DATE` / `TIME` / `TIMESTAMP`, a value is sent as its wall clock. An `Instant` is read in the process time zone, as a `Date` is.
+     - For the `WITH TIME ZONE` types, a `ZonedDateTime` keeps its own zone: the wire backend sends it as text with the zone name for the server to resolve. An `Instant` is sent in UTC. A plain value gets the session time zone.
+     - A `PlainTime` for a `DATE` or `TIMESTAMP`, or a `PlainDate` for a `TIME`, throws a `TypeError`.
+     - Values are recognised by `Symbol.toStringTag`, so a polyfill works too.
+   - **Precision:** the wire and WASM backends keep 100 µs. The native backend binds through node-firebird-driver, which takes a `Date`, so it keeps 1 ms.
+   - **Limits:** the batch message and the native binding are binary. For a `WITH TIME ZONE` column they need a `ZonedDateTime` or an `Instant`, because only the server knows the session time zone. In a batch the value is stored in UTC.
+   - **Also:** `db.escape()` writes Temporal values as Firebird literals, and `jsonAsObject` no longer turns them into JSON.
+   - **Tests:** `test/temporal-params.js` (wire, skipped below Node 26), plus a cross-backend check in `test/api-backends.js`.

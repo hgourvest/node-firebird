@@ -409,6 +409,29 @@ for (const backend of BACKENDS) {
             }
         });
 
+        test('Temporal parameters', async (ctx) => {
+            const T = globalThis.Temporal;
+            if (!T) return ctx.skip();
+            const v = (sql) => 'CAST(' + sql + ' AS VARCHAR(60))';
+            const rows = await db.queryAsync('SELECT ' + v('CAST(? AS DATE)') + ' AS D, ' + v('CAST(? AS TIME)') + ' AS T, ' +
+                v('CAST(? AS TIMESTAMP)') + ' AS TS FROM RDB$DATABASE', [
+                T.PlainDate.from('2024-02-29'), T.PlainTime.from('13:14:15.678'), T.PlainDateTime.from('2024-02-29T13:14:15.678'),
+            ]);
+            assert.deepStrictEqual({ ...rows[0] }, { D: '2024-02-29', T: '13:14:15.6780', TS: '2024-02-29 13:14:15.6780' });
+            await assert.rejects(db.queryAsync('SELECT CAST(? AS DATE) AS D FROM RDB$DATABASE', [T.PlainTime.from('10:00')]), TypeError);
+
+            // WITH TIME ZONE needs Firebird 4 (the native backend always
+            // reports protocol 20, so ask the server)
+            const hasTz = await db.queryAsync("SELECT CAST('12:00:00 UTC' AS TIME WITH TIME ZONE) AS X FROM RDB$DATABASE")
+                .then(() => true, () => false);
+            if (!hasTz) return;
+            const tz = await db.queryAsync('SELECT ' + v('CAST(? AS TIMESTAMP WITH TIME ZONE)') + ' AS Z, ' +
+                v('CAST(? AS TIMESTAMP WITH TIME ZONE)') + ' AS I FROM RDB$DATABASE', [
+                T.ZonedDateTime.from('2024-03-10T12:34:56.789[Europe/Bucharest]'), T.Instant.from('2024-03-10T10:34:56.789Z'),
+            ]);
+            assert.deepStrictEqual({ ...tz[0] }, { Z: '2024-03-10 12:34:56.7890 Europe/Bucharest', I: '2024-03-10 10:34:56.7890 UTC' });
+        });
+
         test('pool hands out working connections', async () => {
             const pool = Firebird.pool(2, options);
             try {

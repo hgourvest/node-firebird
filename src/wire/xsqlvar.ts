@@ -1537,17 +1537,17 @@ export class SQLParamDate {
 //------------------------------------------------------
 
 export class SQLParamTimeTz {
-    value: Date | null | undefined;
+    value: Date | { date: number; time: number } | null | undefined;
     timeZoneWire: number;
 
-    constructor(value: Date | null | undefined, timeZoneWire = UTC_TIME_ZONE_WIRE) {
+    constructor(value: Date | { date: number; time: number } | null | undefined, timeZoneWire = UTC_TIME_ZONE_WIRE) {
         this.value = value;
         this.timeZoneWire = timeZoneWire;
     }
 
     encode(data: XdrWriter): void {
         if (this.value != null) {
-            var parts = encodeUtcDateTimeParts(this.value);
+            var parts = this.value instanceof Date ? encodeUtcDateTimeParts(this.value) : this.value;
             data.addUInt(parts.time);
             data.addInt(this.timeZoneWire);
         } else {
@@ -1565,17 +1565,17 @@ export class SQLParamTimeTz {
 //------------------------------------------------------
 
 export class SQLParamTimeStampTz {
-    value: Date | null | undefined;
+    value: Date | { date: number; time: number } | null | undefined;
     timeZoneWire: number;
 
-    constructor(value: Date | null | undefined, timeZoneWire = UTC_TIME_ZONE_WIRE) {
+    constructor(value: Date | { date: number; time: number } | null | undefined, timeZoneWire = UTC_TIME_ZONE_WIRE) {
         this.value = value;
         this.timeZoneWire = timeZoneWire;
     }
 
     encode(data: XdrWriter): void {
         if (this.value != null) {
-            var parts = encodeUtcDateTimeParts(this.value);
+            var parts = this.value instanceof Date ? encodeUtcDateTimeParts(this.value) : this.value;
             data.addInt(parts.date);
             data.addUInt(parts.time);
             data.addInt(this.timeZoneWire);
