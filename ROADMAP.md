@@ -63,7 +63,7 @@ A review of what changed in Firebird `master` (Firebird 6, June–December 2026)
 
 **Already handled:**
 - The Firebird 6 security fixes that tighten server-side packet validation (batch message size, batch BLOB streams before `op_batch_create`, `op_batch_segments` segment lengths, slice buffers) need no driver change. The `6-snapshot` CI cell exercises them on every run.
-- `pg`'s client-side query pipelining has a partial counterpart: node-firebird writes each operation immediately and queues the callbacks, so concurrent queries share the socket. What it doesn't do is cut round trips within one query (E1).
+- `pg`'s client-side query pipelining has a partial counterpart: node-firebird writes each operation immediately and queues the callbacks, so concurrent queries share the socket. Round trips within one query were cut in E1.
 - `mysql2` 3.25 now rejects excess bind parameters; node-firebird already rejects both excess and missing ones.
 - Two bugs found by the review are fixed in [PR #464](https://github.com/hgourvest/node-firebird/pull/464): a parameter whose conversion throws (e.g. a Node 26 `Temporal` value) crashed the process, and a column named `__proto__` replaced the row's prototype (the Postgres.js 4.0 security fix).
 
@@ -73,9 +73,7 @@ All items are done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#8-round-4-firebird-6-f
 
 ### E. Parity with pg 8.23, mysql2 3.26 and Postgres.js 4.3
 
-1. **Fewer round trips per query** (`pg` 8.23 pipelining, Postgres.js `sql.batch`)
-   - **Done:** a SELECT's first `op_fetch` now goes out with its `op_execute`, so an autocommitted SELECT takes 4 round trips instead of 5 (see [ROADMAP_DONE.md](ROADMAP_DONE.md#e-parity-with-pg-823-mysql2-326-and-postgresjs-43-completed-items)).
-   - **Left:** look at `op_execute2` for singleton results.
+E1 (fewer round trips per query) is done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#e-parity-with-pg-823-mysql2-326-and-postgresjs-43-completed-items).
 
 2. **Skip the auth-plugin round trip** (`mysql2` 3.19)
    - **Problem:** node-firebird leads with Srp512. A server configured for Srp256 answers with a plugin switch, which costs an extra round trip on every new connection (seen in the debug trace).
