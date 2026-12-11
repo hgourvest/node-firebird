@@ -382,6 +382,7 @@ D7. **Schema and savepoint notes** ✅ Implemented
 
 E1. **Fewer round trips per query** ✅ Implemented (first part)
    - **Change:** the wire backend sends a SELECT's first `op_fetch` right behind its `op_execute`, as fbclient does under lazy send. The server answers both in order, and `fetchAll` takes that first batch. An autocommitted SELECT now takes 4 round trips instead of 5: `op_transaction`, `op_prepare`, `op_execute` + `op_fetch`, then `op_free_statement` + `op_commit`. Scrollable cursors are left as they were.
+   - **Only on an otherwise idle connection:** the fetch is pipelined only when the execute is the connection's only outstanding request. Otherwise it could overtake requests issued while the execute is in flight, such as another transaction's commit. On Firebird 3 a read-committed fetch waits for an uncommitted row, so a fetch queued ahead of that row's commit on the same connection is never answered. CI caught this with `test/returning-failure.js` on Firebird 3.
    - **Measured** through a proxy adding 10 ms each way (Firebird 6): a 1-row SELECT went from 108 ms to 87 ms, and a 1000-row SELECT from 217 ms to 197 ms.
    - **Failures:** if `op_execute` fails, the server rejects the pipelined fetch too. Only the execute error is reported, and the connection and transaction stay usable. An error in the fetch is reported as before.
    - **Tests:** `test/pipelined-fetch.js`.

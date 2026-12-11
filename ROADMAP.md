@@ -53,6 +53,7 @@ Use the benchmark suite (`npm run bench` / `bench:live` / `bench:compare`) to me
 ### C. Known Follow-ups
 
 - **ARRAY parameters in `executeBatch` / `batchStream`** — BLOB batch parameters shipped in 2.13.0; ARRAY-typed columns are still rejected in the batch path.
+- **Concurrent transactions on one connection can deadlock on Firebird 3.** The default read-committed transaction (`no_rec_version`, wait) blocks on another transaction's uncommitted row. If that transaction's commit is queued behind the blocked request on the same connection, neither is ever answered. Seen with `Promise.all([db.query(SELECT), db.query(INSERT … RETURNING)])` on one `Database` (Firebird 4+ is not affected, because of read consistency). Possible fixes: send the commit of an autocommitted statement together with its last request, or document that concurrent transactions need separate connections (a pool).
 
 ---
 

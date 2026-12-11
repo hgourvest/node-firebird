@@ -2594,8 +2594,15 @@ class Connection {
         // answers them in order, which saves a round trip per SELECT. If
         // the execute fails, the server rejects the fetch too and fetchAll
         // never runs, so that second error is dropped with the batch.
+        //
+        // Only when this execute is the connection's only outstanding
+        // request: otherwise the fetch would overtake requests issued while
+        // the execute is in flight (another transaction's commit, say). On
+        // Firebird 3, a read-committed fetch waits for an uncommitted row,
+        // so a fetch queued ahead of that row's commit on the same
+        // connection would never be answered.
         statement._prefetch = null;
-        if (statement._prefetchNext && op === Const.op_execute && !this._isClosed) {
+        if (statement._prefetchNext && op === Const.op_execute && !this._isClosed && this._queue.length === 1) {
             const batch: PrefetchedBatch = { settled: false, waiter: null };
             statement._prefetch = batch;
             this.fetch(statement, transaction, resolveFetchSize(statement, this.options), function(err?: Error | null, ret?: any) {
