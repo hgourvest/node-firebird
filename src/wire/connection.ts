@@ -77,6 +77,59 @@ function authPluginCacheKey(options: InternalOptions): string {
         String(options.user || Const.DEFAULT_USER).toUpperCase()].join('\0');
 }
 
+/**
+ * The auth plugins this connection accepts (roadmap E3): `options.authPlugins`
+ * as canonical names, in order, or the default list. Throws on an unknown or
+ * empty list, or on a `pluginName` the list leaves out.
+ */
+function resolveAuthPlugins(options: InternalOptions): string[] {
+    var list: string[] = Const.AUTH_PLUGIN_LIST;
+    if (options.authPlugins !== undefined && options.authPlugins !== null) {
+        var raw = Array.isArray(options.authPlugins)
+            ? options.authPlugins
+            : String(options.authPlugins).split(/[\s,;]+/);
+        list = [];
+        for (var name of raw) {
+            name = String(name).trim();
+            if (!name) continue;
+            var canonical = Const.AUTH_PLUGIN_LIST.find(function(p: string) { return p.toLowerCase() === name.toLowerCase(); });
+            if (!canonical) {
+                throw new Error('Unknown auth plugin \'' + name + '\' in authPlugins (supported: ' + Const.AUTH_PLUGIN_LIST.join(', ') + ')');
+            }
+            if (list.indexOf(canonical) === -1) list.push(canonical);
+        }
+        if (!list.length) {
+            throw new Error('authPlugins must name at least one auth plugin');
+        }
+    }
+    if (options.pluginName && list.indexOf(options.pluginName) === -1) {
+        throw new Error('pluginName \'' + options.pluginName + '\' is not in authPlugins (' + list.join(', ') + ')');
+    }
+    return list;
+}
+
+function authPluginRefused(name: string, allowed: string[]): Error {
+    return new Error('Server requires auth plugin ' + name + ', which authPlugins does not allow (' + allowed.join(', ') + ')');
+}
+
+var legacyAuthWarned = false;
+
+/** Warn once per process when a login falls back to Legacy_Auth by default. */
+function warnLegacyAuth(options: InternalOptions): void {
+    if (legacyAuthWarned || options.authPlugins !== undefined || options.pluginName) return;
+    legacyAuthWarned = true;
+    process.emitWarning(
+        'node-firebird logged in with Legacy_Auth (DES-based). It will be opt-in in 3.0: ' +
+        'list it in the authPlugins option to keep using it, e.g. ' +
+        'authPlugins: [\'Srp256\', \'Srp\', \'Legacy_Auth\'], or move the account to SRP.',
+        { type: 'DeprecationWarning', code: 'FIREBIRD_LEGACY_AUTH' });
+}
+
+/** Let the next Legacy_Auth login warn again (tests). */
+function resetLegacyAuthWarning(): void {
+    legacyAuthWarned = false;
+}
+
 /** Forget every remembered auth plugin. */
 function clearAuthPluginCache(): void {
     authPluginCache.clear();
@@ -258,6 +311,7 @@ class Connection {
     static doSynchronousLoop: typeof doSynchronousLoop;
     static parseCryptKeys: typeof parseCryptKeys;
     static clearAuthPluginCache: typeof clearAuthPluginCache;
+    static resetLegacyAuthWarning: typeof resetLegacyAuthWarning;
 
     db: Database;
     svc: ServiceManager | undefined;
@@ -299,6 +353,8 @@ class Connection {
     _authStartTime: number | undefined;
     /** Auth plugin named in the last op_connect (for tests and debugging). */
     _offeredAuthPlugin: string | undefined;
+    /** Auth plugins this connection accepts (`authPlugins`, resolved). */
+    _authPlugins: string[] | undefined;
     _pendingAccept: AcceptPacket | undefined;
     _inlineBlobs: Map<string, Buffer> | undefined;
     _socketTimeout: number;
@@ -855,7 +911,7 @@ class Connection {
         msg.addInt(Const.op_cont_auth);
         msg.addString(authData, authDataEnc);
         msg.addString(pluginName, Const.DEFAULT_ENCODING)
-        msg.addString(Const.AUTH_PLUGIN_LIST.join(','), Const.DEFAULT_ENCODING);
+        msg.addString((this._authPlugins || Const.AUTH_PLUGIN_LIST).join(','), Const.DEFAULT_ENCODING);
         // msg.addInt(0); // p_list
         msg.addInt(0); // keys
     
@@ -963,8 +1019,19 @@ class Connection {
 
 
     connect(options: InternalOptions, callback: Callback<AcceptPacket> | undefined) {
+        var allowed: string[];
+        try {
+            allowed = resolveAuthPlugins(options);
+        } catch (e) {
+            doError(e as Error, callback);
+            return;
+        }
+        this._authPlugins = allowed;
         var cacheKey = authPluginCacheKey(options);
-        var pluginName = options.pluginName || authPluginCache.get(cacheKey) || Const.AUTH_PLUGIN_LIST[0];
+        var cached = authPluginCache.get(cacheKey);
+        var pluginName = options.pluginName ||
+            (cached && allowed.indexOf(cached) !== -1 ? cached : undefined) ||
+            allowed[0];
         this._offeredAuthPlugin = pluginName;
         var msg = this._msg;
         var blr = this._blr;
@@ -977,7 +1044,7 @@ class Connection {
     
         blr.addString(Const.CNCT_login, options.user!, Const.DEFAULT_ENCODING);
         blr.addString(Const.CNCT_plugin_name, pluginName, Const.DEFAULT_ENCODING);
-        blr.addString(Const.CNCT_plugin_list, Const.AUTH_PLUGIN_LIST.join(','), Const.DEFAULT_ENCODING);
+        blr.addString(Const.CNCT_plugin_list, allowed.join(','), Const.DEFAULT_ENCODING);
     
         var specificData = '';
         if (Const.AUTH_PLUGIN_SRP_LIST.indexOf(pluginName) > -1) {
@@ -1054,6 +1121,18 @@ class Connection {
                 }
                 ret = self._pendingAccept;
                 delete self._pendingAccept;
+            }
+
+            // Before protocol 13 (Firebird 2.5 and older) the server takes the
+            // password in the DPB, DES-hashed or in clear: Legacy_Auth.
+            var legacyLogin = !!ret && (ret.pluginName === Const.AUTH_PLUGIN_LEGACY ||
+                ret.protocolVersion < Const.PROTOCOL_VERSION13);
+            if (legacyLogin && allowed.indexOf(Const.AUTH_PLUGIN_LEGACY) === -1) {
+                doError(authPluginRefused(Const.AUTH_PLUGIN_LEGACY, allowed), callback);
+                return;
+            }
+            if (legacyLogin) {
+                warnLegacyAuth(options);
             }
 
             self.accept = ret!;
@@ -3028,7 +3107,16 @@ class Connection {
         }
         
         blr.addString(Const.isc_dpb_user_name, user, Const.DEFAULT_ENCODING);
-        blr.addString(Const.isc_dpb_password, password, Const.DEFAULT_ENCODING);
+        // Protocol 13+ (Firebird 3+) authenticated in op_connect; sending the
+        // password again here would put it on the wire in clear whenever wire
+        // encryption is off. Older servers still need it, as in attach().
+        if (this.accept.protocolVersion < Const.PROTOCOL_VERSION13) {
+            if (this.accept.protocolVersion === Const.PROTOCOL_VERSION10) {
+                blr.addString(Const.isc_dpb_password, password, Const.DEFAULT_ENCODING);
+            } else {
+                blr.addString(Const.isc_dpb_password_enc, crypt.crypt(password, Const.LEGACY_AUTH_SALT).substring(2), Const.DEFAULT_ENCODING);
+            }
+        }
         blr.addByte(Const.isc_dpb_dummy_packet_interval);
         blr.addByte(4);
         blr.addBytes([120, 10, 0, 0]); // FROM DOT NET PROVIDER
@@ -3652,6 +3740,11 @@ function decodeResponse(
                     }
 
                     if (is_authenticated === 0) {
+                        if (cnx._authPlugins && cnx._authPlugins.indexOf(accept.pluginName) === -1) {
+                            var errRefused = authPluginRefused(accept.pluginName, cnx._authPlugins);
+                            doError(errRefused, callback);
+                            return cb(errRefused);
+                        }
                         if (cnx.options.pluginName && cnx.options.pluginName !== accept.pluginName) {
                             var errPlugin = new Error('Server don\'t accept plugin : ' + cnx.options.pluginName + ', but support : ' + accept.pluginName);
                             doError(errPlugin, callback);
@@ -3782,6 +3875,13 @@ function decodeResponse(
             case Const.op_cont_auth:
                 var d = new BlrReader(data.readArray()!);
                 var pluginName = data.readString(Const.DEFAULT_ENCODING);
+                if (cnx._authPlugins && pluginName && cnx._authPlugins.indexOf(pluginName) === -1) {
+                    // Answer nothing: a switch to a plugin the caller refused
+                    // fails before any credential for it leaves the client.
+                    var errContRefused = authPluginRefused(pluginName, cnx._authPlugins);
+                    doError(errContRefused, callback);
+                    return cb(errContRefused);
+                }
                 data.readString(Const.DEFAULT_ENCODING); // plist
                 var pkey = data.readArray(); // pkey
                 if (pkey && pkey.length && cnx._pendingAccept) {
@@ -5219,4 +5319,5 @@ Connection.describe = describe;
 Connection.doSynchronousLoop = doSynchronousLoop;
 Connection.parseCryptKeys = parseCryptKeys;
 Connection.clearAuthPluginCache = clearAuthPluginCache;
+Connection.resetLegacyAuthWarning = resetLegacyAuthWarning;
 export = Connection;
