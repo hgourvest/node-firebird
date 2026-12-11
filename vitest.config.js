@@ -15,6 +15,7 @@ module.exports = defineConfig({
             'test/protocol20.js',
             'test/dpb-options.js',
             'test/srp.js',
+            'test/auth-plugin-cache.js',
             'test/service.js',
             'test/service-switches.js',
             'test/utf8-user-identification.js',

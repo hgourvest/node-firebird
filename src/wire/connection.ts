@@ -61,6 +61,27 @@ export interface ParsedCryptKeys {
     ivs: Record<string, Buffer>;
 }
 
+/**
+ * The SRP plugin each server last accepted, per server and user (roadmap E2).
+ * The client leads with Srp512; a server whose AuthServer list starts with
+ * another SRP variant answers by switching plugins, which costs a round trip
+ * on every new connection. Leading with the plugin the server accepted last
+ * time skips it. Only SRP variants are kept, so a Legacy_Auth fallback never
+ * makes the client send the DES hash first.
+ */
+const authPluginCache = new Map<string, string>();
+const AUTH_PLUGIN_CACHE_MAX = 256;
+
+function authPluginCacheKey(options: InternalOptions): string {
+    return [options.socketPath || '', options.host || '', options.port || '',
+        String(options.user || Const.DEFAULT_USER).toUpperCase()].join('\0');
+}
+
+/** Forget every remembered auth plugin. */
+function clearAuthPluginCache(): void {
+    authPluginCache.clear();
+}
+
 const KNOWN_CRYPT_PLUGINS: Readonly<Record<string, string>> = Object.freeze({
     chacha64: 'ChaCha64',
     chacha: 'ChaCha',
@@ -236,6 +257,7 @@ class Connection {
     static describe: typeof describe;
     static doSynchronousLoop: typeof doSynchronousLoop;
     static parseCryptKeys: typeof parseCryptKeys;
+    static clearAuthPluginCache: typeof clearAuthPluginCache;
 
     db: Database;
     svc: ServiceManager | undefined;
@@ -275,6 +297,8 @@ class Connection {
     _namedParamsSupport?: boolean;
     _namedParamsWaiters?: ((supported: boolean) => void)[];
     _authStartTime: number | undefined;
+    /** Auth plugin named in the last op_connect (for tests and debugging). */
+    _offeredAuthPlugin: string | undefined;
     _pendingAccept: AcceptPacket | undefined;
     _inlineBlobs: Map<string, Buffer> | undefined;
     _socketTimeout: number;
@@ -939,7 +963,9 @@ class Connection {
 
 
     connect(options: InternalOptions, callback: Callback<AcceptPacket> | undefined) {
-        var pluginName = options.pluginName || Const.AUTH_PLUGIN_LIST[0];
+        var cacheKey = authPluginCacheKey(options);
+        var pluginName = options.pluginName || authPluginCache.get(cacheKey) || Const.AUTH_PLUGIN_LIST[0];
+        this._offeredAuthPlugin = pluginName;
         var msg = this._msg;
         var blr = this._blr;
     
@@ -1031,6 +1057,14 @@ class Connection {
             }
 
             self.accept = ret!;
+
+            if (!options.pluginName && ret && Const.AUTH_PLUGIN_SRP_LIST.indexOf(ret.pluginName) !== -1) {
+                authPluginCache.delete(cacheKey);
+                if (authPluginCache.size >= AUTH_PLUGIN_CACHE_MAX) {
+                    authPluginCache.delete(authPluginCache.keys().next().value!);
+                }
+                authPluginCache.set(cacheKey, ret.pluginName);
+            }
 
             // Wire encryption: send op_crypt if SRP session key is available
             if (ret && ret.sessionKey && ret.protocolVersion >= Const.PROTOCOL_VERSION13 &&
@@ -5184,4 +5218,5 @@ Connection.parseValueIfJson = parseValueIfJson;
 Connection.describe = describe;
 Connection.doSynchronousLoop = doSynchronousLoop;
 Connection.parseCryptKeys = parseCryptKeys;
+Connection.clearAuthPluginCache = clearAuthPluginCache;
 export = Connection;
