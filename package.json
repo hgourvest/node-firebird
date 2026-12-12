@@ -1,6 +1,6 @@
 {
     "name": "node-firebird",
-    "version": "2.26.0",
+    "version": "2.27.0",
     "description": "Pure JavaScript and Asynchronous Firebird client for Node.js.",
     "keywords": [
         "firebird",
