@@ -73,10 +73,7 @@ All items are done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#8-round-4-firebird-6-f
 
 ### E. Parity with pg 8.23, mysql2 3.26 and Postgres.js 4.3
 
-E1 (fewer round trips per query), E2 (skip the auth-plugin round trip), E3 (authentication hardening), E4 (session reset on release), E5 (per-checkout pool leases) and E6 (Temporal support) are done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#e-parity-with-pg-823-mysql2-326-and-postgresjs-43-completed-items).
-
-7. **Credentials as functions** (`pg` 8.19, Postgres.js 4.0)
-   - **Deliverable:** `password` (and `user`) may be a sync or async function, called for each new connection, for rotating credentials.
+E1 (fewer round trips per query), E2 (skip the auth-plugin round trip), E3 (authentication hardening), E4 (session reset on release), E5 (per-checkout pool leases), E6 (Temporal support) and E7 (credentials as functions) are done: see [ROADMAP_DONE.md](ROADMAP_DONE.md#e-parity-with-pg-823-mysql2-326-and-postgresjs-43-completed-items).
 
 8. **Pool hooks and limits**
    - **Async `onConnect(db)` init hook** (`pg` 8.20): awaited before the first checkout. If it rejects, the checkout fails and the connection is discarded. Today `connect` is a plain event.

@@ -16,6 +16,7 @@ import { fromCallback, toError, type Callback, type SimpleCallback } from './cal
 import Const from './wire/const';
 import { buildSchemaSearchPath, escape, resetSessionByQuery, wireOnlyTransactionOptions } from './utils';
 import { parseNamedPlaceholders } from './named-params';
+import { hasCredentialFunctions, resolveCredentials } from './credentials';
 import { temporalKind, temporalText, wantsTemporal, requireTemporal, type TemporalTarget } from './temporal';
 import { makeSqlTag, type SqlTag } from './sql-template';
 import { resolveKeyTransform, setCell } from './wire/xsqlvar';
@@ -1632,6 +1633,10 @@ function wasmOptions(options: Options | string): any {
 }
 
 function open(options: Options | string, mode: OpenMode, callback: DatabaseCallback): void {
+    if (hasCredentialFunctions(options)) {
+        resolveCredentials(options, (err, resolved) => (err ? callback(err, undefined as any) : open(resolved!, mode, callback)));
+        return;
+    }
     let opts: any;
     try {
         opts = wasmOptions(options);

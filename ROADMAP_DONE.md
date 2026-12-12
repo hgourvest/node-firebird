@@ -434,3 +434,10 @@ E6b. **Temporal results** ✅ Implemented
    - **Zone IDs:** the wire protocol sends a zone as a 16-bit ID. `src/time-zones.ts` maps it to a name with Firebird 6's `RDB$TIME_ZONES` list, which Firebird only appends to. A test checks it against the server's table. The ID arrives sign-extended (Europe/Bucharest, 65088, reads as -448), so it is masked.
    - **Failing early:** the fetch loop reads any decoder exception as a short packet and waits for more data. A missing `Temporal` global is therefore reported at attach and before a query executes, never while rows are decoded.
    - **Tests:** `test/temporal-results.js` (wire, skipped below Node 26), plus a cross-backend check in `test/api-backends.js`.
+
+E7. **Credentials as functions** ✅ Implemented
+   - **Problem:** with rotating credentials (a secrets manager, short-lived tokens), a pool kept the password it was created with, so a rotation meant rebuilding the pool.
+   - **Change:** `user` and `password` may be sync or async functions, called for each new connection. That covers every attach, every connection a pool opens and every automatic reconnect, on the wire, native and WASM backends.
+     - The attach entry points resolve the functions into a copy of the options, so the protocol code still sees strings. The copy keeps the functions, under a symbol, so the wire backend's reconnect calls them again.
+     - A throwing or rejecting function fails the attach or the checkout with its own error. A result that is not a string fails with a `TypeError`.
+   - **Tests:** `test/credentials.js` (wire, including a dropped-socket reconnect and pool rotation), plus a cross-backend check in `test/api-backends.js`.

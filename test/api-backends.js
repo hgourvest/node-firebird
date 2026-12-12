@@ -461,6 +461,24 @@ for (const backend of BACKENDS) {
             assert.strictEqual(z.TT, '23:30:00.0000 -03:00');
         });
 
+        test('credentials may be functions', async () => {
+            let calls = 0;
+            const password = async () => {
+                calls++;
+                return options.password || 'masterkey';
+            };
+            const db2 = await Firebird.attachAsync({ ...options, user: () => options.user || 'SYSDBA', password });
+            try {
+                const rows = await db2.queryAsync('SELECT 1 AS N FROM RDB$DATABASE');
+                assert.strictEqual(Number(rows[0].N), 1);
+                assert.strictEqual(calls, 1);
+            } finally {
+                await db2.detachAsync();
+            }
+            const boom = new Error('vault unreachable');
+            await assert.rejects(Firebird.attachAsync({ ...options, password: () => Promise.reject(boom) }), (err) => err === boom);
+        });
+
         test('pool hands out working connections', async () => {
             const pool = Firebird.pool(2, options);
             try {

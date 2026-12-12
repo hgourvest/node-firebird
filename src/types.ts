@@ -8,6 +8,7 @@
 import type { Readable, Writable } from 'stream';
 import type { EventEmitter } from 'events';
 import type { SqlTag } from './sql-template';
+import type { CredentialSource } from './credentials';
 
 export type { SqlTag, SqlQuery, SqlIdentifier, CompiledQuery } from './sql-template';
 
@@ -520,8 +521,14 @@ export interface Options {
     eventBaseline?: boolean;
     port?: number;
     database?: string;
-    user?: string;
-    password?: string;
+    /**
+     * The user name, or a function returning it (sync or async), called for
+     * each new connection: every attach, every connection a pool opens and
+     * every automatic reconnect. Use a function for rotating credentials.
+     */
+    user?: string | CredentialSource;
+    /** The password, or a function returning it (sync or async): see `user`. */
+    password?: string | CredentialSource;
     lowercase_keys?: boolean;
     role?: string;
     pageSize?: number;
