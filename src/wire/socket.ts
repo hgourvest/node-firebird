@@ -92,6 +92,20 @@ class Socket {
     static Arc4 = Arc4;
     static ChaChaCipher = ChaChaCipher;
 
+    /**
+     * Whether this runtime's `crypto` module implements the `chacha20`
+     * cipher the ChaCha and ChaCha64 wire plugins need. Bun's `node:crypto`
+     * does not (oven-sh/bun#8072), nor does an OpenSSL build without it.
+     */
+    static chachaAvailable(): boolean {
+        try {
+            return typeof crypto.getCiphers === 'function' &&
+                crypto.getCiphers().indexOf('chacha20') !== -1;
+        } catch {
+            return false;
+        }
+    }
+
     // The constructor returns a Proxy whose get trap falls through to the
     // underlying net.Socket, so callers can use net.Socket members not
     // reimplemented here. Declare the ones the driver relies on (type-only,
@@ -252,19 +266,36 @@ class Socket {
      * @param {Buffer} [iv] - The initialization vector (needed for ChaCha/ChaCha64).
      */
     enableEncryption(sessionKey: Buffer, pluginName: string = 'Arc4', iv?: Buffer): void {
-        this.encrypt = true;
+        this.installCiphers(Socket.createCiphers(sessionKey, pluginName, iv));
+    }
+
+    /**
+     * Build the encrypt/decrypt cipher pair for a wire plugin without
+     * touching the socket, so a failure (e.g. no `chacha20` in this
+     * runtime) can be reported before `op_crypt` is sent.
+     */
+    static createCiphers(sessionKey: Buffer, pluginName: string = 'Arc4', iv?: Buffer): { encrypt: any; decrypt: any } {
         if (pluginName === 'Arc4') {
-            this.encryptCipher = new Arc4(sessionKey);
-            this.decryptCipher = new Arc4(sessionKey);
-        } else if (pluginName === 'ChaCha' || pluginName === 'ChaCha64') {
+            return { encrypt: new Arc4(sessionKey), decrypt: new Arc4(sessionKey) };
+        }
+        if (pluginName === 'ChaCha' || pluginName === 'ChaCha64') {
             const stretchedKey = crypto.createHash('sha256').update(sessionKey).digest();
             const ivlen = pluginName === 'ChaCha64' ? 8 : (iv ? iv.length : 16);
-
-            this.encryptCipher = new ChaChaCipher(stretchedKey, iv!, ivlen, true);
-            this.decryptCipher = new ChaChaCipher(stretchedKey, iv!, ivlen, false);
-        } else {
-            throw new Error('Unsupported encryption plugin: ' + pluginName);
+            return {
+                encrypt: new ChaChaCipher(stretchedKey, iv!, ivlen, true),
+                decrypt: new ChaChaCipher(stretchedKey, iv!, ivlen, false),
+            };
         }
+        throw new Error('Unsupported encryption plugin: ' + pluginName);
+    }
+
+    /**
+     * Switch the stream to a cipher pair built by `createCiphers`.
+     */
+    installCiphers(ciphers: { encrypt: any; decrypt: any }): void {
+        this.encryptCipher = ciphers.encrypt;
+        this.decryptCipher = ciphers.decrypt;
+        this.encrypt = true;
     }
 
     /**

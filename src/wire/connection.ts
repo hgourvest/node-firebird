@@ -358,6 +358,8 @@ class Connection {
     /** Auth plugins this connection accepts (`authPlugins`, resolved). */
     _authPlugins: string[] | undefined;
     _pendingAccept: AcceptPacket | undefined;
+    /** Why wire encryption was skipped although the server offered it (#492). */
+    _wireCryptNote: string | undefined;
     _inlineBlobs: Map<string, Buffer> | undefined;
     _socketTimeout: number;
     _watchdogTimer: NodeJS.Timeout | null;
@@ -864,6 +866,22 @@ class Connection {
 
 
     /**
+     * When encryption was skipped for want of a cipher (#492) and the server
+     * then refuses the unencrypted attach, say so in its error.
+     */
+    _annotateCryptError(err: Error): Error {
+        // isc_wirecrypt_incompatible, isc_miss_wirecrypt, isc_wirecrypt_key,
+        // isc_wirecrypt_plugin (335545064..335545067)
+        var code = (err as FbError).gdscode;
+        if (this._wireCryptNote && typeof code === 'number' && code >= 335545064 && code <= 335545067 &&
+            typeof err.message === 'string' && err.message.indexOf(this._wireCryptNote) === -1) {
+            err.message += ' (' + this._wireCryptNote + ')';
+        }
+        return err;
+    }
+
+
+    /**
      * Round-trip liveness probe (`op_ping` on Protocol 13+ / Firebird 3.0+,
      * falling back to a 1-byte `op_info_database` on Protocol 10–12).
      * Optional `timeout` (ms) bounds how long this ping waits for a reply
@@ -1180,10 +1198,20 @@ class Connection {
 
                 var selectedPlugin: string | null = null;
                 var selectedIv: Buffer | undefined;
+                // ChaCha/ChaCha64 need crypto's chacha20, which Bun lacks
+                // (#492): leave them out before op_crypt is sent, so a
+                // server that also offers Arc4 is met with Arc4.
+                var chachaOk = Socket.chachaAvailable();
+                self._wireCryptNote = undefined;
+                var noChaCha: string[] = [];
 
                 for (var i = 0; i < candidates.length; i++) {
                     var cand = candidates[i];
                     if (serverPluginsLower.indexOf(cand) === -1) {
+                        continue;
+                    }
+                    if (!chachaOk && (cand === 'chacha64' || cand === 'chacha')) {
+                        noChaCha.push(KNOWN_CRYPT_PLUGINS[cand]);
                         continue;
                     }
                     if (cand === 'chacha64') {
@@ -1211,8 +1239,21 @@ class Connection {
                 if (!selectedPlugin) {
                     var cryptRequired = options.wireCrypt === Const.WIRE_CRYPT_REQUIRED ||
                         (explicitPlugin !== undefined && explicitPlugin !== null && explicitPlugin !== '');
+                    var offeredDesc = parsedKeys.plugins.length ? parsedKeys.plugins.join(', ') : 'none';
+                    var noChaChaMsg = noChaCha.length
+                        ? 'Wire encryption plugin ' + noChaCha.join(', ') +
+                            ' needs the chacha20 cipher, which this runtime\'s crypto module does not provide' +
+                            ' (server offered: ' + offeredDesc + ')'
+                        : undefined;
+                    if (cryptRequired && noChaChaMsg) {
+                        doError(new Error(noChaChaMsg), callback);
+                        return;
+                    }
+                    // Not required: go on unencrypted, as with a server that
+                    // offers no usable plugin; should the server then insist
+                    // on encryption, its attach error says why.
+                    self._wireCryptNote = noChaChaMsg;
                     if (cryptRequired) {
-                        var offeredDesc = parsedKeys.plugins.length ? parsedKeys.plugins.join(', ') : 'none';
                         var reqDesc = candidates.map(function(c) { return KNOWN_CRYPT_PLUGINS[c] || c; }).join(', ');
                         doError(new Error(
                             'Wire encryption plugin not supported by server (requested: ' + reqDesc +
@@ -1225,11 +1266,23 @@ class Connection {
                     return;
                 }
 
+                // Build the ciphers first: a failure (a cipher this runtime
+                // cannot create) then fails the attach through its callback,
+                // before op_crypt, instead of throwing out of the response
+                // handler and ending the process (#492).
+                var ciphers: { encrypt: any; decrypt: any };
+                try {
+                    ciphers = Socket.createCiphers(keyBuf, selectedPlugin, selectedIv);
+                } catch (cipherErr) {
+                    doError(new Error('Cannot enable wire encryption plugin ' + selectedPlugin + ': ' +
+                        ((cipherErr as Error) && (cipherErr as Error).message || String(cipherErr))), callback);
+                    return;
+                }
                 // Send op_crypt in plaintext; the server immediately switches
                 // its stream to the chosen cipher before sending op_response,
                 // so enable encryption right after writing op_crypt.
                 self.sendOpCrypt(selectedPlugin);
-                self._socket.enableEncryption(keyBuf, selectedPlugin, selectedIv);
+                self._socket.installCiphers(ciphers);
 
                 self._pending.push('crypt');
                 self._queue.push(function(cryptErr?: Error | null) {
@@ -1340,7 +1393,7 @@ class Connection {
     
         var cb: QueueCallback = function (err?: Error | null, ret?: Database & WireResponse) {
             if (err) {
-                doError(err, callback);
+                doError(self._annotateCryptError(err), callback);
                 return;
             }
     
