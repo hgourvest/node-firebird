@@ -190,7 +190,20 @@ describe('ChaChaCipher and wire encryption negotiation (#453)', function () {
         return w.getData();
     }
 
-    async function runChaChaMockServer({ offeredPlugins, refuseCrypt = false }) {
+    function buildOpError(gdscode) {
+        const w = new XdrWriter(64);
+        w.addInt(Const.op_response);
+        w.addInt(0);
+        w.addInt(0);
+        w.addInt(0);
+        w.addInt(0);
+        w.addInt(Const.isc_arg_gds);
+        w.addInt(gdscode);
+        w.addInt(Const.isc_arg_end);
+        return w.getData();
+    }
+
+    async function runChaChaMockServer({ offeredPlugins, refuseCrypt = false, requireCrypt = false }) {
         const salt = 'D0DD5B2E1A1495BAD0B6D1974D82E7EB91D72B439793283EC2573F724592B5F8';
         const iv64 = Buffer.from('93046a9ac1b5dd26', 'hex');
         const iv96 = Buffer.from('5a334fc815aa4384449e47d700000000', 'hex');
@@ -263,6 +276,9 @@ describe('ChaChaCipher and wire encryption negotiation (#453)', function () {
                     } else if (plugin === 'ChaCha') {
                         encCipher = new ChaChaCipher(stretched, iv96, 16, true);
                         decCipher = new ChaChaCipher(stretched, iv96, 16, false);
+                    } else if (plugin === 'Arc4') {
+                        encCipher = new Arc4(sessionKeyBuf);
+                        decCipher = new Arc4(sessionKeyBuf);
                     }
                     stage = 'ready';
                     send(buildOpResponse(0));
@@ -270,6 +286,11 @@ describe('ChaChaCipher and wire encryption negotiation (#453)', function () {
                 }
 
                 if (op === Const.op_attach) {
+                    if (requireCrypt && stage !== 'ready') {
+                        // WireCrypt = Required on the server: isc_miss_wirecrypt
+                        send(buildOpError(335545065));
+                        return;
+                    }
                     send(buildOpResponse(42));
                     return;
                 }
@@ -368,5 +389,95 @@ describe('ChaChaCipher and wire encryption negotiation (#453)', function () {
         } finally {
             await mock2.close();
         }
+    });
+
+    describe('runtime without the chacha20 cipher, as Bun (#492)', function () {
+        const originalGetCiphers = crypto.getCiphers;
+        const originalCreateCipheriv = crypto.createCipheriv;
+        const noChaCha = () => originalGetCiphers.call(crypto).filter((c) => !/^chacha20/.test(c));
+        const attachOpts = (port, extra) => Object.assign({
+            host: '127.0.0.1',
+            port,
+            database: '/mock/bun.fdb',
+            user: 'SYSDBA',
+            password: 'masterkey',
+            pluginName: 'Srp256',
+        }, extra);
+
+        afterEach(function () {
+            crypto.getCiphers = originalGetCiphers;
+            crypto.createCipheriv = originalCreateCipheriv;
+        });
+
+        it('falls back to Arc4 against a default Firebird 5 server (ChaCha64, ChaCha, Arc4)', async function () {
+            crypto.getCiphers = noChaCha;
+            const mock = await runChaChaMockServer({ offeredPlugins: ['ChaCha64', 'ChaCha', 'Arc4'], requireCrypt: true });
+            try {
+                const db = await Firebird.attachAsync(attachOpts(mock.port));
+                assert.deepStrictEqual(mock.chosenPlugins, ['Arc4']);
+                await db.detachAsync();
+            } finally {
+                await mock.close();
+            }
+        });
+
+        it('fails the attach naming the missing cipher when the plugin is required, without sending op_crypt', async function () {
+            crypto.getCiphers = noChaCha;
+            const mock = await runChaChaMockServer({ offeredPlugins: ['ChaCha64', 'ChaCha'] });
+            try {
+                for (const extra of [{ wireCryptPlugin: 'ChaCha64' }, { wireCrypt: Const.WIRE_CRYPT_REQUIRED }]) {
+                    await assert.rejects(
+                        () => Firebird.attachAsync(attachOpts(mock.port, extra)),
+                        (err) => {
+                            assert.match(err.message, /needs the chacha20 cipher/);
+                            assert.match(err.message, /server offered: ChaCha64, ChaCha/);
+                            return true;
+                        }
+                    );
+                }
+                assert.deepStrictEqual(mock.chosenPlugins, []);
+            } finally {
+                await mock.close();
+            }
+        });
+
+        it('names the missing cipher when a ChaCha-only server then refuses the unencrypted attach', async function () {
+            crypto.getCiphers = noChaCha;
+            const mock = await runChaChaMockServer({ offeredPlugins: ['ChaCha64', 'ChaCha'], requireCrypt: true });
+            try {
+                await assert.rejects(
+                    () => Firebird.attachAsync(attachOpts(mock.port)),
+                    (err) => {
+                        assert.strictEqual(err.gdscode, 335545065);
+                        assert.match(err.message, /needs the chacha20 cipher/);
+                        return true;
+                    }
+                );
+                assert.deepStrictEqual(mock.chosenPlugins, []);
+            } finally {
+                await mock.close();
+            }
+        });
+
+        it('passes a cipher creation failure to the attach callback instead of ending the process', async function () {
+            // getCiphers claims chacha20 but createCipheriv throws, as Bun did
+            crypto.createCipheriv = function (name) {
+                if (/^chacha20/.test(name)) throw new Error('Unknown cipher');
+                return originalCreateCipheriv.apply(crypto, arguments);
+            };
+            const mock = await runChaChaMockServer({ offeredPlugins: ['ChaCha64', 'ChaCha', 'Arc4'] });
+            try {
+                await assert.rejects(
+                    () => Firebird.attachAsync(attachOpts(mock.port)),
+                    (err) => {
+                        assert.strictEqual(err.message, 'Cannot enable wire encryption plugin ChaCha64: Unknown cipher');
+                        return true;
+                    }
+                );
+                assert.deepStrictEqual(mock.chosenPlugins, []);
+            } finally {
+                await mock.close();
+            }
+        });
     });
 });
