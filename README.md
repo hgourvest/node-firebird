@@ -213,6 +213,9 @@ options.connectTimeout = 10000; // optional; timeout in ms for a single pool.get
 options.socketTimeout = 0; // optional; client-side pending-request watchdog in ms (0 = disabled; rejects stalled requests with ETIMEDOUT and destroys the dead socket)
 options.pingIntervalMillis = 0; // optional (pool only); verify idle pooled connections with db.ping() on checkout after sitting idle for this many ms (0 = disabled)
 options.pingTimeoutMillis = 5000; // optional (pool only); timeout in ms for the checkout db.ping() probe
+options.queueTimeoutMillis = 0; // optional (pool only); max ms a checkout may wait in the queue for a free slot (0 = wait indefinitely; fails with err.code === 'FIREBIRD_QUEUE_TIMEOUT')
+options.onConnect = undefined; // optional (pool only); sync or async (db) => ... hook awaited once per new physical connection before its first checkout
+options.allowExitOnIdle = false; // optional (pool only); unref idle pooled sockets so they do not keep the Node.js event loop alive
 options.enableKeepAlive = true; // TCP keepalive probing to detect dead/stale connections (same option names as mysql2); set to false to disable
 options.keepAliveInitialDelay = 60000; // ms a socket must be idle before the first keepalive probe (ignored when enableKeepAlive is false)
 options.ipFamily = 4; // optional; force IPv4 (4) or IPv6 (6) when resolving host — also set by inet4:// / inet6:// URIs
@@ -406,6 +409,11 @@ const pool = Firebird.pool(10, {
     pingTimeoutMillis: 2000,    // bound the checkout ping round-trip to 2s
     resetOnRelease: true,       // ALTER SESSION RESET on release (Firebird 4+)
     leases: true,               // each get() returns a lease that stops working after detach()
+    onConnect: async (db) => {  // run once per new physical connection before its first checkout (pg 8.20)
+        await db.queryAsync("SELECT RDB$SET_CONTEXT('USER_SESSION', 'APP', 'api') AS R FROM RDB$DATABASE");
+    },
+    queueTimeoutMillis: 2000,   // bound how long get() waits in the queue for a free slot (Postgres.js queue_timeout)
+    allowExitOnIdle: true,      // unref idle sockets so the process can exit naturally (pg allowExitOnIdle)
 });
 
 pool.on('connect', (db) => console.log('new server connection'));
@@ -456,6 +464,22 @@ console.log({
   after release therefore can neither run statements in the next
   borrower's session nor release the next borrower's connection.
   Transactions and statements obtained through the lease are not wrapped.
+- `onConnect(db)` runs once for each new physical connection the pool opens
+  (sync or async) and is awaited before that connection's first checkout and
+  before `'connect'` / `'acquire'` fire (`pg` 8.20). It receives the
+  underlying `Database` even when `leases: true`. If it throws or rejects,
+  the checkout fails with that error and the connection is closed instead of
+  entering the pool. Reusing an idle connection does not call it again (note
+  that `resetOnRelease: true` clears session state on release).
+- `queueTimeoutMillis` caps how long a `get()` / `getAsync()` call may wait
+  in the queue when all `max` slots are busy (Postgres.js `queue_timeout`).
+  On expiry the checkout fails with `err.code === 'FIREBIRD_QUEUE_TIMEOUT'`
+  and leaves the queue. Once a free slot is granted, opening a new connection
+  is bounded by `connectTimeout` rather than `queueTimeoutMillis`.
+- `allowExitOnIdle` unrefs pooled sockets while they sit idle in the pool
+  and refs them again when checked out (`pg` `allowExitOnIdle`), so idle
+  connections do not prevent a script or worker process from exiting once its
+  work is done.
 - `error` is a background-error channel (idle eviction failures and the
   like); unlike a plain `EventEmitter`, it is only emitted when a listener
   is attached, so existing applications keep working unchanged.

@@ -113,6 +113,8 @@ class Socket {
     declare end: net.Socket['end'];
     declare destroy: net.Socket['destroy'];
     declare removeAllListeners: net.Socket['removeAllListeners'];
+    declare ref: net.Socket['ref'];
+    declare unref: net.Socket['unref'];
 
     _socket: net.Socket;
     compress: boolean = false;

@@ -754,6 +754,34 @@ export interface Options {
      */
     leases?: boolean;
     /**
+     * Pool only: sync or async connection initializer (`pg` `onConnect`),
+     * called once for every new physical connection the pool opens and
+     * awaited before that connection's first checkout (and before the
+     * `'connect'` and `'acquire'` events fire). Receives the underlying
+     * `Database` even when `leases: true`. If it throws or rejects, the
+     * checkout fails with that error and the connection is closed instead of
+     * entering the pool. Reusing an idle connection does not call it again
+     * (note that `resetOnRelease: true` runs `ALTER SESSION RESET` on release,
+     * which clears session state set here).
+     */
+    onConnect?: (db: Database) => void | PromiseLike<unknown>;
+    /**
+     * Pool only: maximum milliseconds a `pool.get()` / `getAsync()` checkout
+     * may wait in the queue for a free connection slot (Postgres.js
+     * `queue_timeout`). When the limit expires the checkout fails with
+     * `err.code === 'FIREBIRD_QUEUE_TIMEOUT'` and leaves the queue. Does not
+     * bound opening a new connection once a slot is granted (use
+     * `connectTimeout` for that). Default 0 (wait indefinitely).
+     */
+    queueTimeoutMillis?: number;
+    /**
+     * Pool only: `unref()` pooled sockets while they sit idle in the pool
+     * and `ref()` them again when checked out (`pg` `allowExitOnIdle`), so
+     * idle connections do not keep the Node.js event loop from exiting when
+     * the rest of the program has finished. Default false.
+     */
+    allowExitOnIdle?: boolean;
+    /**
      * **Firebird 6.0+ only (Protocol 20+)**
      *
      * Sets the session's current schema at connection time. `CURRENT_SCHEMA`

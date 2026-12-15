@@ -15,6 +15,7 @@ const BOOLEAN_KEYS = new Set([
     'lowercase_keys', 'blobAsText', 'wireCompression', 'manager',
     'namedPlaceholders', 'enableKeepAlive', 'eventBaseline',
     'native', 'embedded', 'wasm', 'temporal',
+    'resetOnRelease', 'leases', 'allowExitOnIdle',
 ]);
 
 /** Option keys coerced to number when they arrive as URI query parameters. */
@@ -24,6 +25,7 @@ const NUMBER_KEYS = new Set([
     'maxInlineBlobSize', 'maxNegotiatedProtocols', 'connectTimeout',
     'min', 'idleTimeoutMillis', 'keepAliveInitialDelay', 'ipFamily',
     'fetchSize', 'socketTimeout', 'pingIntervalMillis', 'pingTimeoutMillis',
+    'maxUses', 'maxLifetimeMillis', 'queueTimeoutMillis', 'statementCacheSize',
 ]);
 
 const DATE_STRING_TYPES = new Set(['DATE', 'TIME', 'TIMESTAMP']);

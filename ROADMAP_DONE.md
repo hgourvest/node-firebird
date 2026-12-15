@@ -441,3 +441,9 @@ E7. **Credentials as functions** ✅ Implemented
      - The attach entry points resolve the functions into a copy of the options, so the protocol code still sees strings. The copy keeps the functions, under a symbol, so the wire backend's reconnect calls them again.
      - A throwing or rejecting function fails the attach or the checkout with its own error. A result that is not a string fails with a `TypeError`.
    - **Tests:** `test/credentials.js` (wire, including a dropped-socket reconnect and pool rotation), plus a cross-backend check in `test/api-backends.js`.
+
+E8. **Pool hooks and limits** ✅ Implemented
+   - **`onConnect(db)` init hook** (`pg` 8.20): sync or async function called once per new physical connection opened by the pool (and `PoolCluster`, across the wire, native and WASM backends) and awaited before its first checkout and before `'connect'` / `'acquire'` fire. Receives the underlying `Database` even with `leases: true`, holds the pool creation slot while running so `max` is respected, and if it throws or rejects, fails the checkout with that error, physically closes the connection and wakes the next queued waiter.
+   - **`queueTimeoutMillis`** (Postgres.js `queue_timeout`): bounds how long a checkout may wait in the queue for a free connection slot; expires with `err.code === 'FIREBIRD_QUEUE_TIMEOUT'` without disturbing active connection creation once a slot is granted.
+   - **`allowExitOnIdle`** (`pg` `allowExitOnIdle`): `unref()`s pooled sockets (including any idle shared auxiliary event socket) while connections sit idle in the pool and `ref()`s them again on checkout (before checkout `ping()`) and during `pool.destroy()`, allowing Node.js processes to exit naturally when idle.
+   - **Tests:** `test/unit/pool-hooks.test.ts` (unit + real TCP subprocess exit checks), `test/pool-hooks.js` (live Firebird server + subprocess check), `test/api-backends.js` (wire, native, WASM) and `test/uri.js`.

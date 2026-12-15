@@ -12,6 +12,13 @@ import { createLease } from './pool-lease';
 
 type AttachFn = (options: any, callback: Callback) => void;
 
+type PendingWaiter = Callback & {
+    _diagCreated?: boolean;
+    _settled?: boolean;
+    _queueDeadline?: number;
+    _queueTimer?: NodeJS.Timeout | null;
+};
+
 /**
  * Connection pool with pg.Pool-style observability.
  *
@@ -38,6 +45,12 @@ type AttachFn = (options: any, callback: Callback) => void;
  * connection returned to the pool before the next caller can borrow it.
  * options.leases hands out a lease per checkout (see pool-lease.ts) that
  * stops working once released, instead of the shared Database object.
+ * options.onConnect(db) runs once per new physical connection (sync or
+ * async) before its first checkout; a rejection discards the connection.
+ * options.queueTimeoutMillis bounds how long a checkout may wait in the
+ * queue for a free slot (FIREBIRD_QUEUE_TIMEOUT).
+ * options.allowExitOnIdle unrefs idle sockets so they do not keep the
+ * Node.js event loop alive.
  */
 class Pool extends Events.EventEmitter {
     attach: AttachFn;
@@ -52,15 +65,21 @@ class Pool extends Events.EventEmitter {
     maxLifetimeMillis: number;
     resetOnRelease: boolean;
     leases: boolean;
+    onConnect: ((db: any) => any) | null;
+    queueTimeoutMillis: number;
+    allowExitOnIdle: boolean;
     pingIntervalMillis: number;
     pingTimeoutMillis: number;
-    pending: Callback[];
+    pending: PendingWaiter[];
     options: any;
     _destroyed: boolean;
     _reaper: NodeJS.Timeout | null;
 
     constructor(attach: AttachFn, max: number, options: any) {
         super();
+        if (options && options.onConnect !== undefined && options.onConnect !== null && typeof options.onConnect !== 'function') {
+            throw new TypeError('Invalid onConnect option: expected a function');
+        }
         this.attach    = attach;
         this.internaldb = []; // connections created by the pool (for destroy)
         this.pooldb    = []; // connections available in the pool (idle)
@@ -73,6 +92,9 @@ class Pool extends Events.EventEmitter {
         this.maxLifetimeMillis = (options && options.maxLifetimeMillis > 0) ? options.maxLifetimeMillis : 0;
         this.resetOnRelease = Boolean(options && options.resetOnRelease);
         this.leases = Boolean(options && options.leases);
+        this.onConnect = (options && typeof options.onConnect === 'function') ? options.onConnect : null;
+        this.queueTimeoutMillis = (options && options.queueTimeoutMillis > 0) ? options.queueTimeoutMillis : 0;
+        this.allowExitOnIdle = Boolean(options && options.allowExitOnIdle);
         this.pingIntervalMillis = (options && options.pingIntervalMillis > 0) ? options.pingIntervalMillis : 0;
         this.pingTimeoutMillis = (options && options.pingTimeoutMillis > 0)
             ? options.pingTimeoutMillis
@@ -124,10 +146,52 @@ class Pool extends Events.EventEmitter {
         return this.leases ? createLease(db) : db;
     }
 
+    /** Let the event loop exit while `db` sits idle in the pool. */
+    _unrefSocket(db: any): void {
+        const sock = db && db.connection && db.connection._socket;
+        if (sock && typeof sock.unref === 'function') {
+            sock.unref();
+        }
+        const evtConn = db && db._eventConnection;
+        if (evtConn && evtConn._socket && (!evtConn.channels || evtConn.channels.size === 0) &&
+            typeof evtConn._socket.unref === 'function') {
+            evtConn._socket.unref();
+        }
+    }
+
+    /** Keep the event loop alive again once `db` leaves the idle list. */
+    _refSocket(db: any): void {
+        const sock = db && db.connection && db.connection._socket;
+        if (sock && typeof sock.ref === 'function') {
+            sock.ref();
+        }
+        const evtConn = db && db._eventConnection;
+        if (evtConn && evtConn._socket && typeof evtConn._socket.ref === 'function') {
+            evtConn._socket.ref();
+        }
+    }
+
+    /** Close a connection that has not yet been enrolled into `internaldb`. */
+    _discardUnenrolled(db: any): void {
+        if (!db) return;
+        if (this.allowExitOnIdle) {
+            this._unrefSocket(db);
+        }
+        try {
+            // _pooled = false forces a real op_detach / socket close
+            // instead of a silent pool-return emit.
+            if (db.connection) db.connection._pooled = false;
+            db.detach();
+        } catch (e) { /* ignore cleanup errors */ }
+    }
+
     /** Return a released connection to the idle list. */
     _makeIdle(db: any): void {
         db.__poolIdleSince = Date.now();
         this.pooldb.push(db);
+        if (this.allowExitOnIdle) {
+            this._unrefSocket(db);
+        }
         this.emit('release', db);
     }
 
@@ -232,26 +296,74 @@ class Pool extends Events.EventEmitter {
         });
     }
 
-    get(callback: Callback): this {
-        if (hasPoolCheckoutSubscribers()) {
-            const rawCallback = callback;
-            const diagStart = nowMs();
-            const self = this;
-            const wrapped: Callback & { _diagCreated?: boolean } = function (err?: any, db?: any) {
-                publishPoolCheckout(self, diagStart, db, Boolean(wrapped._diagCreated), err || undefined);
-                rawCallback(err, db);
-            };
-            callback = wrapped;
+    _queueTimeoutError(): Error {
+        const err: any = new Error(
+            'Queue timeout after ' + this.queueTimeoutMillis + 'ms waiting for a connection'
+        );
+        err.code = 'FIREBIRD_QUEUE_TIMEOUT';
+        return err;
+    }
+
+    _clearQueueTimer(cb: PendingWaiter): void {
+        if (cb._queueTimer) {
+            clearTimeout(cb._queueTimer);
+            cb._queueTimer = null;
         }
+    }
+
+    _armQueueTimer(cb: PendingWaiter): void {
+        if (cb._settled || cb._queueTimer || !cb._queueDeadline) return;
+        var self = this;
+        var remaining = Math.max(0, cb._queueDeadline - Date.now());
+        cb._queueTimer = setTimeout(function () {
+            cb._queueTimer = null;
+            var idx = self.pending.indexOf(cb);
+            if (idx !== -1) self.pending.splice(idx, 1);
+            cb(self._queueTimeoutError(), null);
+        }, remaining);
+    }
+
+    _requeueWaiter(cb: PendingWaiter): void {
+        var self = this;
+        if (cb._queueDeadline && Date.now() >= cb._queueDeadline) {
+            cb(this._queueTimeoutError(), null);
+            if (this.pending.length > 0) {
+                setImmediate(function () { self.check(); });
+            }
+            return;
+        }
+        this.pending.unshift(cb);
+        this._armQueueTimer(cb);
+        setImmediate(function () { self.check(); });
+    }
+
+    get(callback: Callback): this {
+        const self = this;
+        const diag = hasPoolCheckoutSubscribers();
+        const diagStart = diag ? nowMs() : 0;
+        const entry: PendingWaiter = function (err?: any, db?: any) {
+            if (entry._settled) return;
+            entry._settled = true;
+            self._clearQueueTimer(entry);
+            if (diag) {
+                publishPoolCheckout(self, diagStart, db, Boolean(entry._diagCreated), err || undefined);
+            }
+            callback(err, db);
+        };
         // [Fix 2] Reject immediately if the pool has already been destroyed.
         if (this._destroyed) {
-            callback(new Error('Pool has been destroyed'), null);
+            entry(new Error('Pool has been destroyed'), null);
             return this;
         }
-        var self = this;
-        self.pending.push(callback);
-        self.check();
-        return self;
+        if (this.queueTimeoutMillis > 0) {
+            entry._queueDeadline = Date.now() + this.queueTimeoutMillis;
+        }
+        this.pending.push(entry);
+        this.check();
+        if (entry._queueDeadline && !entry._settled && this.pending.indexOf(entry) !== -1) {
+            this._armQueueTimer(entry);
+        }
+        return this;
     }
 
     check(): this {
@@ -263,17 +375,21 @@ class Pool extends Events.EventEmitter {
         if ((self.dbinuse + self._creating) >= self.max)
             return self;
 
-        const cb = self.pending.shift();
-        if (!cb)
+        const shifted = self.pending.shift();
+        if (!shifted)
             return self;
+        const cb: PendingWaiter = shifted;
+        self._clearQueueTimer(cb);
         if (self.pooldb.length) {
             var db = self.pooldb.shift();
             // Discard connections that have been closed or destroyed while idle
             if (self._isDead(db)) {
                 self._forget(db);
-                self.pending.unshift(cb);
-                setImmediate(function () { self.check(); });
+                self._requeueWaiter(cb);
                 return self;
+            }
+            if (self.allowExitOnIdle) {
+                self._refSocket(db);
             }
             var idleMs = typeof db.__poolIdleSince === 'number' ? (Date.now() - db.__poolIdleSince) : 0;
             if (self.pingIntervalMillis > 0 && idleMs >= self.pingIntervalMillis && typeof db.ping === 'function') {
@@ -293,8 +409,7 @@ class Pool extends Events.EventEmitter {
                         } else {
                             self._retire(db);
                         }
-                        self.pending.unshift(cb);
-                        setImmediate(function () { self.check(); });
+                        self._requeueWaiter(cb);
                         return;
                     }
                     db.__poolUseCount = (db.__poolUseCount || 0) + 1;
@@ -327,7 +442,7 @@ class Pool extends Events.EventEmitter {
                 timer = setTimeout(function () {
                     timedOut = true;
                     self._creating--;
-                    (cb as any)._diagCreated = true;
+                    cb._diagCreated = true;
                     cb(new Error(
                         'Connection timeout after ' + self.options.connectTimeout + 'ms'
                     ), null);
@@ -342,34 +457,60 @@ class Pool extends Events.EventEmitter {
                 // Without this guard the socket would stay open until the OS-level
                 // TCP timeout (potentially minutes), leaking a file descriptor.
                 if (timedOut) {
-                    if (db) {
-                        try {
-                            // _pooled = false forces a real op_detach / socket close
-                            // instead of a silent pool-return emit.
-                            if (db.connection) db.connection._pooled = false;
-                            db.detach();
-                        } catch (e) { /* ignore cleanup errors */ }
-                    }
+                    self._discardUnenrolled(db);
                     return;
                 }
 
                 if (timer) clearTimeout(timer);
-                self._creating--;
 
                 // [Fix 3] Pool was destroyed while attach() was in flight.
                 if (self._destroyed) {
-                    if (db) {
-                        try {
-                            if (db.connection) db.connection._pooled = false;
-                            db.detach();
-                        } catch (e) { /* ignore cleanup errors */ }
-                    }
-                    (cb as any)._diagCreated = true;
+                    self._creating--;
+                    self._discardUnenrolled(db);
+                    cb._diagCreated = true;
                     cb(new Error('Pool has been destroyed'), null);
                     return;
                 }
 
-                if (!err) {
+                if (err) {
+                    self._creating--;
+                    cb._diagCreated = true;
+                    cb(err, db);
+                    if (self.pending.length > 0) {
+                        setImmediate(function () { self.check(); });
+                    }
+                    return;
+                }
+
+                function enrollAndHandOut(hookErr?: any) {
+                    self._creating--;
+                    if (self._destroyed) {
+                        self._discardUnenrolled(db);
+                        cb._diagCreated = true;
+                        cb(new Error('Pool has been destroyed'), null);
+                        return;
+                    }
+                    if (hookErr) {
+                        self._discardUnenrolled(db);
+                        cb._diagCreated = true;
+                        cb(hookErr, null);
+                        if (self.pending.length > 0) {
+                            setImmediate(function () { self.check(); });
+                        }
+                        return;
+                    }
+                    if (self.onConnect && db && db.connection &&
+                        (db.connection._isClosed || db.connection._isDetach ||
+                            (db.connection._socket && db.connection._socket.destroyed))) {
+                        self._discardUnenrolled(db);
+                        cb._diagCreated = true;
+                        cb(db.connection.error || new Error('Connection closed during onConnect'), null);
+                        if (self.pending.length > 0) {
+                            setImmediate(function () { self.check(); });
+                        }
+                        return;
+                    }
+
                     self.dbinuse++;
                     db.__poolCreatedAt = Date.now();
                     db.__poolUseCount = 1;
@@ -408,10 +549,36 @@ class Pool extends Events.EventEmitter {
                     });
                     self.emit('connect', db);
                     self.emit('acquire', db);
+                    cb._diagCreated = true;
+                    cb(null, self._handOut(db));
+                    if (self.pending.length > 0 && (self.dbinuse + self._creating) < self.max) {
+                        setImmediate(function () { self.check(); });
+                    }
                 }
 
-                (cb as any)._diagCreated = true;
-                cb(err, err ? db : self._handOut(db));
+                if (self.onConnect) {
+                    var hookRet: any;
+                    try {
+                        hookRet = self.onConnect(db);
+                    } catch (syncErr) {
+                        enrollAndHandOut(syncErr instanceof Error ? syncErr : new Error(String(syncErr)));
+                        return;
+                    }
+                    if (hookRet && (typeof hookRet === 'object' || typeof hookRet === 'function') && typeof hookRet.then === 'function') {
+                        hookRet.then(
+                            function () {
+                                process.nextTick(enrollAndHandOut);
+                            },
+                            function (asyncErr: any) {
+                                var e = asyncErr instanceof Error ? asyncErr : new Error(String(asyncErr));
+                                process.nextTick(enrollAndHandOut, e);
+                            }
+                        );
+                        return;
+                    }
+                }
+
+                enrollAndHandOut();
             });
         }
         setImmediate(function() {
@@ -480,6 +647,9 @@ class Pool extends Events.EventEmitter {
                     self._forget(db);
                     detachCallback();
                     return;
+                }
+                if (self.allowExitOnIdle) {
+                    self._refSocket(db);
                 }
                 // Keep the connection marked idle until physical detach emits
                 // its detach event. The listener above will then ignore that
