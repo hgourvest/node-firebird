@@ -488,5 +488,42 @@ for (const backend of BACKENDS) {
                 await new Promise(resolve => pool.destroy(resolve));
             }
         });
+
+        test('pool onConnect hook and queueTimeoutMillis', async () => {
+            let calls = 0;
+            let rejectNext = true;
+            const pool = Firebird.pool(1, {
+                ...options,
+                queueTimeoutMillis: 60,
+                onConnect: async (c) => {
+                    calls++;
+                    if (rejectNext) {
+                        throw new Error('onConnect rejected');
+                    }
+                    await c.queryAsync("SELECT RDB$SET_CONTEXT('USER_SESSION', 'E8', 'ok') AS R FROM RDB$DATABASE");
+                },
+            });
+            try {
+                await assert.rejects(pool.getAsync(), /onConnect rejected/);
+                assert.strictEqual(pool.totalCount, 0);
+
+                rejectNext = false;
+                const first = await pool.getAsync();
+                assert.strictEqual(calls, 2);
+                const [ctxRow] = await first.queryAsync("SELECT RDB$GET_CONTEXT('USER_SESSION', 'E8') AS V FROM RDB$DATABASE");
+                assert.strictEqual(ctxRow.V, 'ok');
+
+                // While `first` is held on max=1 pool, a second checkout times out in the queue
+                await assert.rejects(pool.getAsync(), (err) => err && err.code === 'FIREBIRD_QUEUE_TIMEOUT');
+                await first.detachAsync();
+
+                // Reuse does not re-run onConnect
+                const second = await pool.getAsync();
+                assert.strictEqual(calls, 2);
+                await second.detachAsync();
+            } finally {
+                await pool.destroyAsync();
+            }
+        });
     });
 }

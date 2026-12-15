@@ -69,6 +69,13 @@ describe('Connection URI strings (firebird://...)', function () {
                 parseConnectionUri('firebird://localhost/employee?dateStrings=date,timestamp').dateStrings,
                 ['DATE', 'TIMESTAMP']
             );
+            const poolUri = parseConnectionUri(
+                'firebird://localhost/employee?queueTimeoutMillis=500&allowExitOnIdle=true&resetOnRelease=true&leases=1'
+            );
+            assert.strictEqual(poolUri.queueTimeoutMillis, 500);
+            assert.strictEqual(poolUri.allowExitOnIdle, true);
+            assert.strictEqual(poolUri.resetOnRelease, true);
+            assert.strictEqual(poolUri.leases, true);
         });
 
         it('should accept user/password as query parameters', function () {
